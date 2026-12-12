@@ -192,7 +192,7 @@ function M.open(opts)
     height = vim.api.nvim_buf_line_count(buf),
     style = "minimal",
     border = "rounded",
-    title = " " .. parser.cell_ref(opts.r, opts.c) .. " ",
+    title = " " .. (opts.title or parser.cell_ref(opts.r, opts.c)) .. " ",
     footer = hint(opts.default),
     zindex = 60,
   })

@@ -672,7 +672,7 @@ function Session:set_active_cell_value(value)
 end
 
 --- Open the cell editor on the active cell.
----@param opts { blank?: boolean, at_start?: boolean, normal_mode?: boolean, apply?: fun(value: string), again?: fun(value: string) }|nil
+---@param opts { blank?: boolean, title?: string, stay?: boolean, at_start?: boolean, normal_mode?: boolean, apply?: fun(value: string), again?: fun(value: string) }|nil
 function Session:edit_cell(opts)
   opts = opts or {}
   local st = self.state
@@ -689,6 +689,7 @@ function Session:edit_cell(opts)
     c = c,
     state = st,
     default = default_val,
+    title = opts.title,
     at_start = opts.at_start,
     normal_mode = opts.normal_mode,
     on_submit = function(value, direction)
@@ -703,7 +704,7 @@ function Session:edit_cell(opts)
           self:set_active_cell_value(v)
         end, value)
       end
-      if direction then
+      if direction and not opts.stay then
         self.uncommitted = nil -- nothing left to take back, and the cursor moves on
         if direction == "down" then
           self:jump(st.cursor.r + 1, nil)
@@ -902,6 +903,70 @@ function Session:delete_range(range, register, close_gap)
   self:finish_range(range)
 end
 
+--- Enter text once for every cell of a range, like a blockwise `c`, `I` or `A` in Vim.
+--- Formulas are adjusted for each cell as if copied from the first one.
+---@param range masu.Range
+---@param where "replace"|"start"|"end" "start" and "end" add to the cells and leave formulas alone
+---@param value string|nil Use this value instead of opening the editor (for `.`)
+function Session:fill_range(range, where, value)
+  local st = self.state
+  st.cursor = { r = range.r1, c = range.c1 }
+  self:clear_selection_mode()
+  -- Always start from the original contents: `:w` in the editor applies more than once
+  local originals = {}
+  for r = range.r1, range.r2 do
+    for c = range.c1, range.c2 do
+      local cell = st.cells[r][c]
+      if where == "replace" or not cell.formula then
+        originals[#originals + 1] = { r = r, c = c, text = where == "replace" and "" or cell.raw or "" }
+      end
+    end
+  end
+
+  local function apply(v)
+    for _, o in ipairs(originals) do
+      local text = where == "end" and o.text .. v or v .. o.text
+      local cell = st.cells[o.r][o.c]
+      if text:sub(1, 1) == "=" then
+        cell.formula = state_mod.translate_formula(text, o.r - range.r1, o.c - range.c1)
+        st.modified = true
+      elseif cell.formula or cell.raw ~= text then
+        cell.formula = nil
+        cell.raw = text
+        st.modified = true
+      end
+    end
+    self:render()
+  end
+  if value then
+    apply(value)
+    return
+  end
+
+  local ref = parser.cell_ref(range.r1, range.c1) .. ":" .. parser.cell_ref(range.r2, range.c2)
+  local prefix = { replace = "", start = "Insert: ", ["end"] = "Append: " }
+  -- Not from within operatorfunc: opening a window and entering insert mode must happen afterwards
+  vim.schedule(function()
+    self:edit_cell({
+      blank = true,
+      stay = true,
+      title = prefix[where] .. ref,
+      apply = function(v)
+        self:set_repeat(function(again)
+          local r, c = st.cursor.r, st.cursor.c
+          self:fill_range({
+            r1 = r,
+            c1 = c,
+            r2 = math.min(st.nrows, r + range.r2 - range.r1),
+            c2 = math.min(st.ncols, c + range.c2 - range.c1),
+          }, where, again)
+        end, v)
+        apply(v)
+      end,
+    })
+  end)
+end
+
 --- Operator `c`: empty the range and edit its first cell. Nothing is lost if the editor is cancelled.
 ---@param range masu.Range
 ---@param register string
@@ -909,6 +974,9 @@ end
 function Session:change_range(range, register, value)
   local st = self.state
   self:copy_block(range.rows and "row" or "cell", range.r1, range.c1, range.r2, range.c2, register)
+  if range.fill then
+    return self:fill_range(range, "replace", value)
+  end
   st.cursor = { r = range.r1, c = range.c1 }
   self:clear_selection_mode()
   local function apply(v)
@@ -1572,8 +1640,20 @@ function Session:setup_keymaps()
   end
   map("gi", function() self:edit_inserted(0) end, "Insert a cell here, shifting the row to the right")
   map("ga", function() self:edit_inserted(1) end, "Insert a cell after this one, shifting the row to the right")
-  map("A", function() self:edit_prepared(function() self:goto_append() end) end, "Enter text after the last non-empty cell of the row")
-  map("I", function() self:edit_first() end, "Edit the first cell of the row from its start")
+  map("A", function()
+    if self.state.selection_mode ~= "none" then
+      self:fill_range(operators.selection_range(self.state), "end")
+    else
+      self:edit_prepared(function() self:goto_append() end)
+    end
+  end, "Enter text after the last non-empty cell of the row / append to every selected cell")
+  map("I", function()
+    if self.state.selection_mode ~= "none" then
+      self:fill_range(operators.selection_range(self.state), "start")
+    else
+      self:edit_first()
+    end
+  end, "Edit the first cell of the row from its start / insert in every selected cell")
   map("<CR>", edit(), "Edit cell")
   map("o", function()
     if self.state.selection_mode == "none" then

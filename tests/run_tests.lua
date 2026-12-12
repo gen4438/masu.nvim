@@ -1711,6 +1711,44 @@ test("A enters text after the last non-empty cell, I at the start of the first c
   end)
 end)
 
+test("c / I / A on a selection enter text in every cell", function()
+  with_child({ "a\tb\tc", "1\t2\t", "3\t4\t", "5\t6\t" }, vim.empty_dict(), function(keys, lua)
+    local function rows()
+      return lua("return rows()")
+    end
+    local original = rows()
+    local n = lua("return #S.undo_stack")
+
+    -- c: formulas are adjusted per cell; one undo step; the cursor returns to the first cell
+    keys("2G$", "v", "G", "c", "=A2*B2", "<CR>")
+    assert_eq(lua("return vim.tbl_map(function(r) return S.state.cells[r][3].formula end, { 2, 3, 4 })"),
+      { "=A2*B2", "=A3*B3", "=A4*B4" })
+    assert_eq(lua("return { #S.undo_stack, S.state.cursor.r, S.state.cursor.c, S.state.selection_mode }"), { n + 1, 2, 3, "none" })
+
+    -- I / A leave formulas alone, also when applied twice with :w
+    keys("0", "v", "G", "$", "I", "x", "<Esc>", ":w<CR>", "A", "y", "<Esc>", ":wq<CR>")
+    assert_eq({ rows()[2][1], rows()[2][2] }, { "xy1", "xy2" })
+    assert_eq(rows()[4][2], "xy6")
+    assert_eq(lua("return S.state.cells[4][3].formula"), "=A4*B4")
+    keys("u", "u", "u")
+    assert_eq(rows(), original, "undo")
+
+    keys("2G0", "v", "j", "A", "kg", "<CR>")
+    assert_eq({ rows()[2][1], rows()[3][1], rows()[4][1] }, { "1kg", "3kg", "5" })
+    keys("l", ".")
+    assert_eq({ rows()[2][2], rows()[3][2], rows()[4][2] }, { "2kg", "4kg", "6" }, "dot repeats on the same size")
+    keys("u", "u")
+
+    -- Cancelled: nothing changes
+    keys("2G0", "v", "j", "I", "zzz", "<Esc>", ":q<CR>")
+    assert_eq(rows(), original)
+
+    -- Linewise c is still cc
+    keys("2G", "V", "j", "c", "new", "<CR>")
+    assert_eq({ rows()[2], rows()[3] }, { { "new", "", "" }, { "", "", "" } })
+  end)
+end)
+
 test("<C-Space> / <S-Space> select column / row", function()
   with_child(SHEET, vim.empty_dict(), function(keys, lua)
     keys("j", "l", "<C-Space>")

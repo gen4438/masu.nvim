@@ -9,6 +9,7 @@ local M = {}
 
 ---@class masu.Range
 ---@field rows boolean whole rows ("linewise")
+---@field fill boolean|nil `c` enters the same text in every cell
 ---@field r1 number
 ---@field c1 number
 ---@field r2 number
@@ -281,7 +282,16 @@ M.ALIASES = {
 ---@return masu.Range
 function M.selection_range(st)
   local r1, c1, r2, c2 = state_mod.get_selection_bounds(st)
-  return { rows = st.selection_mode == "row", cols = st.selection_mode == "col_all", r1 = r1, c1 = c1, r2 = r2, c2 = c2 }
+  local rows = st.selection_mode == "row"
+  return {
+    rows = rows,
+    cols = st.selection_mode == "col_all",
+    fill = not rows and (r1 ~= r2 or c1 ~= c2), -- `c` enters the same text in every cell, like a blockwise selection
+    r1 = r1,
+    c1 = c1,
+    r2 = r2,
+    c2 = c2,
+  }
 end
 
 --- Range covered by a native motion, from the '[ and '] marks.

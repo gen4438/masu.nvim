@@ -192,6 +192,17 @@ The `g` variants shift the rest of the row, the plain keys keep every other cell
 | Delete | `dw` | `gdw` |
 | Paste | `p` / `P` | `gp` / `gP` |
 
+### Entering text in many cells
+
+Select cells with `v` or columns with `gV`, then, as in Vim's blockwise visual mode:
+
+| Key | Action |
+|---|---|
+| `c` | Replace every selected cell with the text. Formulas are adjusted per cell: `=B2*C2` becomes `=B3*C3` one row down |
+| `I` / `A` | Add the text at the start / end of every selected cell, including empty ones. Cells with a formula are left alone |
+
+Confirm with `<CR>`. It is one undo step, and `.` repeats it on the same number of cells from the cursor. With rows selected (`V`), `c` is `cc`: it empties the rows and edits the first cell.
+
 ### Other keys
 
 | Category | Key | Action |
