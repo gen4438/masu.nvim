@@ -211,6 +211,7 @@ Confirm with `<CR>`. It is one undo step, and `.` repeats it on the same number 
 | | `V` / `<S-Space>` | Select rows |
 | | `gV` / `<C-Space>` | Select columns |
 | | `iw` `iW` `ip` ... (while selecting) | Select a text object: `viW`, `vip`, ... (`ggVG` selects the entire table) |
+| | `gv` | Select the previous area again, e.g. after `>` or `c` (while selecting: exchange the two areas) |
 | | `o` (while selecting) | Swap selection anchor and cursor |
 | | `<Esc>` | Clear selection |
 | Edit | `i` / `a` / `<CR>` | Edit cell (type `=` first for a formula) |

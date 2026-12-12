@@ -1711,6 +1711,39 @@ test("A enters text after the last non-empty cell, I at the start of the first c
   end)
 end)
 
+test("gv selects the previous area again", function()
+  with_child({ "1\t2\t3", "4\t5\t6", "7\t8\t9" }, vim.empty_dict(), function(keys, lua)
+    local function selection()
+      return lua([[
+        local st = S.state
+        return { st.selection_mode, st.anchor.r, st.anchor.c, st.cursor.r, st.cursor.c }
+      ]])
+    end
+    keys("g", "v")
+    assert_eq(selection()[1], "none", "nothing to select yet")
+
+    -- After <Esc>, after an operator, and after bulk entry; the cursor end is kept
+    keys("gg0l", "v", "j", "l", "<Esc>", "gg0", "gv")
+    assert_eq(selection(), { "cell", 1, 2, 2, 3 })
+    keys("o", ">", "gv")
+    assert_eq(selection(), { "cell", 2, 3, 1, 2 })
+    keys("c", "x", "<CR>", "gv", "A", "y", "<CR>")
+    assert_eq(lua("return rows()"), { { "1", "xy", "xy" }, { "4", "xy", "xy" }, { "7", "8", "9" } })
+
+    -- The mode is kept; while selecting, the two areas are exchanged
+    keys("G0", "V", "<Esc>", "gg", "gv")
+    assert_eq(selection(), { "row", 3, 1, 3, 1 })
+    keys("<Esc>", "gg0", "v", "l", "gv")
+    assert_eq(selection(), { "row", 3, 1, 3, 1 })
+    keys("gv")
+    assert_eq(selection(), { "cell", 1, 1, 1, 2 })
+
+    -- Clamped when the rows are gone
+    keys("<Esc>", "2G", "V", "j", "d", "gv")
+    assert_eq(selection(), { "row", 1, 2, 1, 2 })
+  end)
+end)
+
 test("c / I / A on a selection enter text in every cell", function()
   with_child({ "a\tb\tc", "1\t2\t", "3\t4\t", "5\t6\t" }, vim.empty_dict(), function(keys, lua)
     local function rows()

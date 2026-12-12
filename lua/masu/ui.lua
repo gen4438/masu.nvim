@@ -61,6 +61,11 @@ end
 ---@field end_col number
 ---@field parts { line: number, start_col: number, end_col: number }[]
 
+---@class masu.Visual
+---@field mode "cell"|"row"|"col_all"
+---@field anchor { r: number, c: number }
+---@field cursor { r: number, c: number }
+
 ---@class MasuSession
 ---@field state MasuState
 ---@field config table
@@ -68,6 +73,8 @@ end
 ---@field win number
 ---@field cell_spans table<number, table<number, masu.Span>>
 ---@field status_text string
+---@field visual masu.Visual|nil The current selection
+---@field last_visual masu.Visual|nil The one before it, for `gv`
 local Session = {}
 Session.__index = Session
 
@@ -317,6 +324,7 @@ function Session:render()
 
   local st = self.state
   state_mod.clamp_cursor(st)
+  self:remember_selection()
   engine.recalculate(st)
   self:commit()
 
@@ -469,6 +477,34 @@ function Session:toggle_selection(mode)
     end
     st.selection_mode = mode
   end
+  self:render()
+end
+
+--- Keep track of the selection. Called for every change of it, however it starts or ends.
+function Session:remember_selection()
+  local st = self.state
+  if st.selection_mode ~= "none" then
+    self.visual = {
+      mode = st.selection_mode,
+      anchor = vim.deepcopy(st.anchor),
+      cursor = vim.deepcopy(st.cursor),
+    }
+  elseif self.visual then
+    self.last_visual, self.visual = self.visual, nil
+  end
+end
+
+--- `gv`: select the previous area again. While selecting, exchange it with the current one.
+function Session:reselect()
+  local st = self.state
+  local last = self.last_visual
+  if not last then
+    return
+  end
+  self.last_visual = self.visual or last
+  st.selection_mode = last.mode
+  st.anchor = vim.deepcopy(last.anchor)
+  st.cursor = vim.deepcopy(last.cursor)
   self:render()
 end
 
@@ -1621,6 +1657,7 @@ function Session:setup_keymaps()
   map("<C-v>", function() self:toggle_selection("cell") end, "Select cells")
   map("V", function() self:toggle_selection("row") end, "Select rows")
   map("gV", function() self:toggle_selection("col_all") end, "Select columns")
+  map("gv", function() self:reselect() end, "Select the previous area again")
   -- Excel-style shortcuts; terminals send Ctrl+Space as <C-Space> or <C-@>
   map("<C-Space>", function() self:toggle_selection("col_all") end, "Select columns (like Excel)")
   map("<C-@>", function() self:toggle_selection("col_all") end, "Select columns (like Excel)")
