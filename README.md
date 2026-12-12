@@ -33,6 +33,80 @@ Open a Markdown table, TSV, CSV, or space-delimited table in a temporary spreads
 }
 ```
 
+## Try it
+
+Open this file in Neovim and follow along. `:w` saves the file, so work on a copy (`:saveas /tmp/masu-example.md`) if you want to keep the original.
+
+### Formulas and number formats
+
+Put the cursor on the table below and run `:MasuOpen`.
+
+| Item   |   Price | Qty | Amount |
+| :----- | ------: | --: | -----: |
+| Apple  |     120 |  35 |        |
+| Banana |    98.5 |  60 |        |
+| Coffee | 1480.75 |   7 |        |
+| Total  |         |     |        |
+
+| Type | What happens |
+|---|---|
+| `2G$` | Go to row 2, last column (`D2`) |
+| `i` `=B2*C2` `<CR>` | Enter a formula; `<CR>` moves to the cell below |
+| `.` `j` `.` | Repeat it for the next two rows, as `=B3*C3` and `=B4*C4` |
+| `j` `i` `=su` `<Tab>` `<Tab>` `<CR>` | Complete `SUM(`, then the range above: `=SUM(D2:D4)` |
+| `gV` `g=` | Select the column and align the decimals |
+| `gV` `g,` | Select the column and add thousands separators |
+| `:wq` | Save and close |
+
+The table in the file becomes:
+
+```markdown
+| Item   |   Price | Qty |    Amount |
+| :----- | ------: | --: | --------: |
+| Apple  |     120 |  35 |  4,200.00 |
+| Banana |    98.5 |  60 |  5,910.00 |
+| Coffee | 1480.75 |   7 | 10,365.25 |
+| Total  |         |     | 20,475.25 |
+<!-- masu: {"D2":{"formula":"=B2*C2","decimals":2,"comma":true,"rendered":"4,200.00"}, ...} -->
+```
+
+The comment keeps the formulas and formats, and is invisible when the file is rendered. Run `:MasuOpen` on the table again to continue where you left off, or press `u` to take back the whole edit.
+
+### Moving things around
+
+Run `:MasuOpen` on this table.
+
+| Task   | Mon | Tue | Wed |
+| ------ | --- | --- | --- |
+| Design | x   |     |     |
+| Build  |     | x   | x   |
+| Test   |     |     | x   |
+
+| Type | What happens |
+|---|---|
+| `3G` `dd` `p` | Move the `Build` row below `Test` |
+| `gg` `$` `gV` `gd` | Remove the `Wed` column |
+| `0` `gp` | Put it back, right after `Task` |
+| `$` `go` `i` `Thu` `<CR>` | Add a column at the right end |
+| `u` `u` ... | Undo step by step |
+| `:q!` | Close without saving |
+
+### CSV to Markdown
+
+Select the three lines inside the block with `V`, then run `:'<,'>MasuOpen to=markdown` and `:wq`.
+
+```csv
+city,population
+Tokyo,"14,000,000"
+Osaka,"8,800,000"
+```
+
+### Calculator
+
+Put the cursor on the colon below, run `:MasuNew`, and type `=1280*1.1` `<CR>` `:wq`. The result is inserted as plain text.
+
+Price including tax:
+
 ## Creating a table
 
 `:MasuNew [{rows}x{cols}] [markdown|tsv|csv|space]` starts a new table at the cursor, ready to type into (1x1 by default; grow it with `go` and `o`). Nothing is inserted until you save.
