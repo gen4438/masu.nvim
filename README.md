@@ -19,8 +19,8 @@ Open a Markdown table, TSV, CSV, or space-delimited table in a temporary spreads
   - TSV, CSV, and space-delimited tables keep metadata in session memory (automatically freed on `BufWipeout`) and write pure data strings to the file (CSV automatically quotes values containing `,` or `"` such as `"1,234.50"`).
   - Detects manual buffer edits on reopen by comparing `rendered` values and discards stale cell metadata automatically.
 - **Sandboxed formula engine**:
-  - A1 / range references (`A1`, `AA12`, `B2:D5`, case-insensitive), absolute references (`$B$2`, `B$2`, `$B2`), `+ - * / ^ ( )`.
-  - Built-in functions: `SUM`, `AVG` / `AVERAGE`, `MIN`, `MAX`, `COUNT`, `ROUND`.
+  - A1 / range references (`A1`, `AA12`, `B2:D5`, case-insensitive), absolute references (`$B$2`, `B$2`, `$B2`), `+ - * / ^ ( )`, and `%` as percent like in Excel (`=B2*10%`, `=B2*(1+10%)`; it is never modulo).
+  - Built-in functions: `SUM`, `AVG` / `AVERAGE`, `MIN`, `MAX`, `COUNT`, `ROUND`, `ROUNDDOWN`, `ROUNDUP`, `ABS`.
   - Recursive dependency resolution, cycle detection (`#CYCLE`), division-by-zero (`#DIV/0`), and syntax/runtime errors (`#ERR`) inside a sandboxed `load(..., "t", env)` environment.
 
 ## Installation (lazy.nvim)

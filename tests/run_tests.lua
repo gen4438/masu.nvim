@@ -1731,6 +1731,57 @@ test("A function is defined in one place: evaluation and completion follow engin
   end)
 end)
 
+test("ROUNDDOWN / ROUNDUP / ABS, and % as percent", function()
+  with_child({ "100\t-2.5\tx", "" }, vim.empty_dict(), function(_, lua)
+    local function eval(formula)
+      return lua([[
+        local st = S.state
+        st.cells[2][1].formula = ...
+        require("masu.engine").recalculate(st)
+        return st.cells[2][1].rendered
+      ]], formula)
+    end
+    for formula, expected in pairs({
+      ["=ROUNDDOWN(1234.567, 2)"] = "1234.56",
+      ["=ROUNDDOWN(1280*1.1+0.9)"] = "1408",
+      ["=ROUNDDOWN(1299, -2)"] = "1200",
+      ["=ROUNDDOWN(B1, 0)"] = "-2",
+      ["=ROUNDDOWN(0-0.5, 0)"] = "0",
+      ["=ROUNDDOWN(1.15*100, 0)"] = "115", -- 114.99999999999999
+      ["=ROUNDUP(1234.561, 2)"] = "1234.57",
+      ["=ROUNDUP(1201, -2)"] = "1300",
+      ["=ROUNDUP(B1, 0)"] = "-3",
+      ["=ROUNDUP(A1*1.1, 0)"] = "110", -- 110.00000000000001
+      ["=ROUNDUP(0, 0)"] = "0",
+      ["=ABS(B1)"] = "2.5",
+      ["=abs(B1-A1)"] = "102.5",
+      ["=ABS(C1)"] = "#ERR",
+      ["=ABS()"] = "#ERR",
+      ["=ROUNDUP(1/0, 0)"] = "#DIV/0",
+      ["=ROUNDUP(1, C1)"] = "#ERR",
+      ["=A1*10%"] = "10",
+      ["=A1*(1+10%)"] = "110",
+      ["=A1%"] = "1",
+      ["=1/10%"] = "10",
+      ["=4^50%"] = "2",
+      ["=-10%+1"] = "0.9",
+      ["=(A1+B1)%*100"] = "97.5",
+      ["=SUM(A1:B1)%*100"] = "97.5",
+      ["=1/ABS(B1*(1+1))%"] = "20",
+      ["=ROUNDDOWN(A1*12.5 %, 0)"] = "12",
+      ["=100%%"] = "0.01",
+      ["=7%3"] = "#ERR", -- not modulo
+      ["=7%A1"] = "#ERR",
+      ["=7%(3)"] = "#ERR",
+      ["=%5"] = "#ERR",
+      ["=5*%"] = "#ERR",
+      ["=)%"] = "#ERR",
+    }) do
+      assert_eq(eval(formula), expected, formula)
+    end
+  end)
+end)
+
 test("gv selects the previous area again", function()
   with_child({ "1\t2\t3", "4\t5\t6", "7\t8\t9" }, vim.empty_dict(), function(keys, lua)
     local function selection()

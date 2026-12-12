@@ -86,6 +86,21 @@ function M.round(val, digits)
   end
 end
 
+--- Round toward zero (math.floor) or away from zero (math.ceil) to `digits` decimal places.
+---@param val number
+---@param digits number may be negative
+---@param towards fun(n: number): number applied to the absolute value
+---@return number
+function M.round_directed(val, digits, towards)
+  local d = digits >= 0 and math.floor(digits) or math.ceil(digits)
+  local scale = 10 ^ math.abs(d)
+  local scaled = d >= 0 and math.abs(val) * scale or math.abs(val) / scale
+  -- Like Excel, use 15 significant digits: 100 * 1.1 is 110.00000000000001 and must not round up to 111
+  local n = towards(tonumber(string.format("%.15g", scaled)))
+  n = d >= 0 and n / scale or n * scale
+  return (val < 0 and n ~= 0) and -n or n
+end
+
 --- Format a number cleanly without floating-point noise (e.g. 0.1+0.2 -> "0.3").
 ---@param num number
 ---@return string
@@ -254,6 +269,8 @@ function M.transpile_formula(formula)
   local i = 1
   local len = #body
   local prev_kind = "start" -- "start" | "op" | "lparen" | "comma" | "value" | "rparen" | "func"
+  local operand -- index of the token where the last complete value starts (for "%")
+  local open = {} -- the same for every unclosed "("
 
   while i <= len do
     local ch = body:sub(i, i)
@@ -272,6 +289,7 @@ function M.transpile_formula(formula)
         end
         tokens[#tokens + 1] = string.format("__range(%d,%d,%d,%d)", r1, c1, r2, c2)
         prev_kind = "value"
+        operand = #tokens
         i = i + #col1 + #row1_s + 1 + #col2 + #row2_s
       else
         -- 2. Number literal
@@ -283,6 +301,7 @@ function M.transpile_formula(formula)
         if num_lit then
           tokens[#tokens + 1] = num_lit
           prev_kind = "value"
+          operand = #tokens
           i = i + #num_lit
         else
           -- 3. Identifier (function call or cell reference)
@@ -304,6 +323,7 @@ function M.transpile_formula(formula)
               end
               tokens[#tokens + 1] = string.format("__cell(%d,%d)", r, c)
               prev_kind = "value"
+              operand = #tokens
             end
             i = next_idx
           elseif ch == "+" then
@@ -319,11 +339,18 @@ function M.transpile_formula(formula)
             i = i + 1
           elseif ch == "(" then
             tokens[#tokens + 1] = "("
+            open[#open + 1] = prev_kind == "func" and #tokens - 1 or #tokens
             prev_kind = "lparen"
             i = i + 1
           elseif ch == ")" then
             tokens[#tokens + 1] = ")"
+            operand = table.remove(open)
             prev_kind = "rparen"
+            i = i + 1
+          elseif ch == "%" and operand and (prev_kind == "value" or prev_kind == "rparen") then
+            -- Percent as in Excel, never modulo. It binds tighter than any operator: 1/10% is 1/(10/100)
+            tokens[operand] = "(" .. tokens[operand]
+            tokens[#tokens + 1] = "/ 100 )"
             i = i + 1
           elseif ch == "," then
             tokens[#tokens + 1] = ","
@@ -386,6 +413,27 @@ local function average(nums)
     total = total + n
   end
   return total / #nums
+end
+
+local function check_number(val)
+  if type(val) ~= "number" then
+    raise_formula_error("#ERR")
+  end
+  if not is_finite(val) then
+    raise_formula_error("#DIV/0")
+  end
+end
+
+--- Formula function (value, digits) around `round`; digits defaults to 0.
+---@param round fun(val: number, digits: number): number
+local function rounding(round)
+  return function(val, digits)
+    check_number(val)
+    if digits ~= nil and (type(digits) ~= "number" or not is_finite(digits)) then
+      raise_formula_error("#ERR")
+    end
+    return round(val, digits or 0)
+  end
 end
 
 ---@class masu.Function
@@ -453,17 +501,31 @@ M.FUNCTIONS = {
     name = "ROUND",
     signature = "ROUND(value, digits)",
     desc = "Round to digits",
-    fn = function(val, digits)
-      if type(val) ~= "number" then
-        raise_formula_error("#ERR")
-      end
-      if not is_finite(val) then
-        raise_formula_error("#DIV/0")
-      end
-      if digits ~= nil and (type(digits) ~= "number" or not is_finite(digits)) then
-        raise_formula_error("#ERR")
-      end
-      return M.round(val, digits or 0)
+    fn = rounding(M.round),
+  },
+  {
+    name = "ROUNDDOWN",
+    signature = "ROUNDDOWN(value, digits)",
+    desc = "Round toward zero",
+    fn = rounding(function(val, digits)
+      return M.round_directed(val, digits, math.floor)
+    end),
+  },
+  {
+    name = "ROUNDUP",
+    signature = "ROUNDUP(value, digits)",
+    desc = "Round away from zero",
+    fn = rounding(function(val, digits)
+      return M.round_directed(val, digits, math.ceil)
+    end),
+  },
+  {
+    name = "ABS",
+    signature = "ABS(value)",
+    desc = "Value without its sign",
+    fn = function(val)
+      check_number(val)
+      return math.abs(val)
     end,
   },
 }
