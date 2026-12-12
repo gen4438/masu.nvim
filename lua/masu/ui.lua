@@ -1,11 +1,19 @@
+local editor = require("masu.editor")
 local engine = require("masu.engine")
+local operators = require("masu.operators")
 local parser = require("masu.parser")
 local state_mod = require("masu.state")
 
 local M = {}
 
 local NS = vim.api.nvim_create_namespace("masu_ui")
+local UNDO_LIMIT = 200
+local HINTS = "i:edit  v/V:select  y/p:copy/paste  u:undo  :w save  :q quit  g?:help"
 local hl_initialized = false
+
+-- Last copied cells, shared between sessions
+---@type table|nil
+local clipboard = nil
 
 local function ensure_highlights()
   if hl_initialized then
@@ -44,12 +52,21 @@ local function cell_display_align(st, r, c)
   return "left"
 end
 
+--- Where a cell is in the buffer: `parts` has one entry per line of the cell's row, `line`,
+--- `start_col` and `end_col` are those of the first one. Lines are 0-based.
+---@class masu.Span
+---@field line number
+---@field last_line number
+---@field start_col number
+---@field end_col number
+---@field parts { line: number, start_col: number, end_col: number }[]
+
 ---@class MasuSession
 ---@field state MasuState
 ---@field config table
 ---@field buf number
 ---@field win number
----@field cell_spans table<number, table<number, { line: number, start_col: number, end_col: number }>>
+---@field cell_spans table<number, table<number, masu.Span>>
 ---@field status_text string
 local Session = {}
 Session.__index = Session
@@ -68,10 +85,8 @@ function M.build_grid(st)
     local letter = parser.col_to_letters(c)
     local w = math.max(3, vim.fn.strdisplaywidth(letter))
     for r = 1, st.nrows do
-      local text = st.cells[r][c].rendered or ""
-      local cw = vim.fn.strdisplaywidth(text)
-      if cw > w then
-        w = cw
+      for _, text in ipairs(parser.cell_lines(st.cells[r][c].rendered or "")) do
+        w = math.max(w, vim.fn.strdisplaywidth(text))
       end
     end
     col_widths[c] = w
@@ -127,46 +142,50 @@ function M.build_grid(st)
   lines[#lines + 1] = make_rule("┌" .. gutter_bar, "┼", "┼", "┤")
   border_lines[#border_lines + 1] = #lines - 1
 
-  -- Data rows
+  -- Data rows, as high as their cell with the most lines
   for r = 1, st.nrows do
-    local line_idx = #lines -- 0-indexed line number in buffer
-    local parts = {}
-    local byte_pos = 0
-    local function push(s)
-      parts[#parts + 1] = s
-      byte_pos = byte_pos + #s
-    end
-
-    push("│ ")
-    local rnum_start = byte_pos
-    local rnum_str = parser.pad_display(tostring(r), row_num_width, "right")
-    push(rnum_str)
-    local rnum_end = byte_pos
-    header_highlights[#header_highlights + 1] = {
-      line = line_idx,
-      start_col = rnum_start,
-      end_col = rnum_end,
-    }
-    push(" │")
-
+    local texts, height = {}, 1
     cell_spans[r] = {}
     for c = 1, st.ncols do
-      push(" ")
-      local start_col = byte_pos
-      local cell = st.cells[r][c]
-      local align = cell_display_align(st, r, c)
-      local padded = parser.pad_display(cell.rendered or "", col_widths[c], align)
-      push(padded)
-      local end_col = byte_pos
-      cell_spans[r][c] = {
-        line = line_idx,
-        start_col = start_col,
-        end_col = end_col,
-      }
-      push(" │")
+      texts[c] = parser.cell_lines(st.cells[r][c].rendered or "")
+      height = math.max(height, #texts[c])
+      cell_spans[r][c] = { parts = {} }
     end
 
-    lines[#lines + 1] = table.concat(parts)
+    for n = 1, height do
+      local line_idx = #lines -- 0-indexed line number in buffer
+      local parts = {}
+      local byte_pos = 0
+      local function push(text)
+        parts[#parts + 1] = text
+        byte_pos = byte_pos + #text
+      end
+
+      push("│ ")
+      local rnum_start = byte_pos
+      push(parser.pad_display(n == 1 and tostring(r) or "", row_num_width, "right"))
+      header_highlights[#header_highlights + 1] = {
+        line = line_idx,
+        start_col = rnum_start,
+        end_col = byte_pos,
+      }
+      push(" │")
+
+      for c = 1, st.ncols do
+        push(" ")
+        local start_col = byte_pos
+        push(parser.pad_display(texts[c][n] or "", col_widths[c], cell_display_align(st, r, c)))
+        cell_spans[r][c].parts[n] = { line = line_idx, start_col = start_col, end_col = byte_pos }
+        push(" │")
+      end
+      lines[#lines + 1] = table.concat(parts)
+    end
+
+    for c = 1, st.ncols do
+      local span = cell_spans[r][c]
+      span.line, span.last_line = span.parts[1].line, span.parts[height].line
+      span.start_col, span.end_col = span.parts[1].start_col, span.parts[1].end_col
+    end
 
     -- Divider under header row for Markdown tables with separator
     if r == 1 and st.has_separator and st.nrows > 1 then
@@ -227,9 +246,7 @@ function M.build_status_text(st)
   local mode_labels = {
     cell = "CELL",
     row = "ROW",
-    col_data = "COL:DATA",
-    col_all = "COL:ALL",
-    all = "ALL",
+    col_all = "COL",
   }
   local mode_str = mode_labels[st.selection_mode] and ("  --" .. mode_labels[st.selection_mode] .. "--") or ""
   local mod_str = st.modified and " [+]" or ""
@@ -287,7 +304,7 @@ local function compute_float_geometry(lines, config, badge)
     border = float_cfg.border or "rounded",
     title = title,
     title_pos = "center",
-    footer = " i:edit =:formula v/V/C-v:sel +/-/,/%:fmt s:sum w:save W:save-as ZZ:quit q:cancel ",
+    footer = " " .. HINTS .. " ",
     footer_pos = "center",
   }
 end
@@ -301,6 +318,7 @@ function Session:render()
   local st = self.state
   state_mod.clamp_cursor(st)
   engine.recalculate(st)
+  self:commit()
 
   local lines, cell_spans, border_lines, header_highlights = M.build_grid(st)
   self.cell_spans = cell_spans
@@ -308,6 +326,7 @@ function Session:render()
   vim.bo[self.buf].modifiable = true
   vim.api.nvim_buf_set_lines(self.buf, 0, -1, false, lines)
   vim.bo[self.buf].modifiable = false
+  vim.bo[self.buf].modified = st.modified -- lets :q refuse to drop unsaved changes
 
   -- Resize floating window gently if dimensions changed
   if self.config.window ~= "split" and vim.api.nvim_win_is_valid(self.win) then
@@ -315,7 +334,7 @@ function Session:render()
     pcall(vim.api.nvim_win_set_config, self.win, geom)
   elseif self.config.window == "split" and vim.api.nvim_win_is_valid(self.win) then
     vim.wo[self.win].statusline = string.format(
-      " masu.nvim (%s) │ i:edit =:formula v/V/C-v:sel +/-/,/%%%%:fmt s:sum w:save W:save-as ZZ:quit q:cancel ",
+      " masu.nvim (%s) │ " .. HINTS .. " ",
       format_badge(st)
     )
   end
@@ -341,23 +360,24 @@ function Session:render()
     })
   end
 
+  local function highlight(span, hl_group, priority)
+    for _, part in ipairs(span.parts) do
+      vim.api.nvim_buf_set_extmark(self.buf, NS, part.line, part.start_col, {
+        end_col = part.end_col,
+        hl_group = hl_group,
+        priority = priority,
+      })
+    end
+  end
+
   -- Highlight formula & error cells
   for r = 1, st.nrows do
     for c = 1, st.ncols do
       local cell = st.cells[r][c]
-      local span = cell_spans[r][c]
       if cell.rendered and cell.rendered:sub(1, 1) == "#" then
-        vim.api.nvim_buf_set_extmark(self.buf, NS, span.line, span.start_col, {
-          end_col = span.end_col,
-          hl_group = "MasuError",
-          priority = 20,
-        })
+        highlight(cell_spans[r][c], "MasuError", 20)
       elseif cell.formula then
-        vim.api.nvim_buf_set_extmark(self.buf, NS, span.line, span.start_col, {
-          end_col = span.end_col,
-          hl_group = "MasuFormula",
-          priority = 20,
-        })
+        highlight(cell_spans[r][c], "MasuFormula", 20)
       end
     end
   end
@@ -366,13 +386,8 @@ function Session:render()
   local r1, c1, r2, c2 = state_mod.get_selection_bounds(st)
   for r = r1, r2 do
     for c = c1, c2 do
-      local span = cell_spans[r][c]
       local is_active = (r == st.cursor.r and c == st.cursor.c)
-      vim.api.nvim_buf_set_extmark(self.buf, NS, span.line, span.start_col, {
-        end_col = span.end_col,
-        hl_group = is_active and "MasuActiveCell" or "MasuSelection",
-        priority = is_active and 40 or 30,
-      })
+      highlight(cell_spans[r][c], is_active and "MasuActiveCell" or "MasuSelection", is_active and 40 or 30)
     end
   end
 
@@ -386,18 +401,41 @@ function Session:render()
   end
 end
 
---- Move cursor by (dr, dc) clamped to table bounds.
----@param dr number
----@param dc number
-function Session:move(dr, dc)
-  local st = self.state
-  st.cursor.r = math.max(1, math.min(st.nrows, st.cursor.r + dr))
-  st.cursor.c = math.max(1, math.min(st.ncols, st.cursor.c + dc))
-  if st.selection_mode == "none" then
-    st.anchor.r = st.cursor.r
-    st.anchor.c = st.cursor.c
+--- The part of a cell on (or nearest to) a 0-based buffer line.
+---@param span masu.Span
+---@param line number
+---@return { line: number, start_col: number, end_col: number }
+function M.part_at(span, line)
+  return span.parts[math.max(1, math.min(#span.parts, line - span.line + 1))]
+end
+
+--- Follow native cursor motions (search, scrolling, mouse, ...) by activating the nearest cell.
+function Session:sync_cursor()
+  local pos = vim.api.nvim_win_get_cursor(self.win)
+  local line, col = pos[1] - 1, pos[2]
+  local cur = self.cell_spans[self.state.cursor.r][self.state.cursor.c]
+  if line == cur.line and col == cur.start_col then
+    return
   end
-  self:render()
+  local function nearest(count, distance)
+    local best, best_d = 1, math.huge
+    for i = 1, count do
+      local d = distance(i)
+      if d < best_d then
+        best, best_d = i, d
+      end
+    end
+    return best
+  end
+  local r = nearest(self.state.nrows, function(i)
+    local span = self.cell_spans[i][1]
+    return math.max(span.line - line, line - span.last_line, 0)
+  end)
+  local c = nearest(self.state.ncols, function(i)
+    local span = M.part_at(self.cell_spans[r][i], line)
+    return math.max(span.start_col - col, col - span.end_col, 0)
+  end)
+  self:jump(r, c)
 end
 
 --- Jump cursor directly to (r, c) (nil keeps current coordinate).
@@ -419,22 +457,9 @@ function Session:jump(r, c)
 end
 
 --- Toggle or switch selection mode.
----@param mode "cell"|"row"|"col_data"|"col_all"|"all"
+---@param mode "cell"|"row"|"col_all"
 function Session:toggle_selection(mode)
   local st = self.state
-  if mode == "all" then
-    if st.selection_mode == "all" then
-      st.selection_mode = "none"
-      st.anchor = { r = st.cursor.r, c = st.cursor.c }
-    else
-      st.selection_mode = "all"
-      st.anchor = { r = 1, c = 1 }
-      st.cursor = { r = st.nrows, c = st.ncols }
-    end
-    self:render()
-    return
-  end
-
   if st.selection_mode == mode then
     st.selection_mode = "none"
     st.anchor = { r = st.cursor.r, c = st.cursor.c }
@@ -468,11 +493,13 @@ function Session:handle_o()
   end
 end
 
---- Increase or decrease decimal places for all numeric cells in selection.
+--- Increase or decrease decimal places for all numeric cells in a range (default: the selection).
 ---@param delta number (+1 or -1)
-function Session:adjust_decimals(delta)
+---@param range masu.Range|nil
+function Session:adjust_decimals(delta, range)
   local st = self.state
-  local r1, c1, r2, c2 = state_mod.get_selection_bounds(st)
+  range = range or operators.selection_range(st)
+  local r1, c1, r2, c2 = range.r1, range.c1, range.r2, range.c2
   local changed = false
   for r = r1, r2 do
     for c = c1, c2 do
@@ -488,6 +515,61 @@ function Session:adjust_decimals(delta)
     st.modified = true
   end
   self:render()
+end
+
+--- Give numbers the same decimal places, the most that any of them shows: per column, or across the
+--- cells when the range is a single row. The header of a Markdown table is left alone.
+---@param range masu.Range
+function Session:align_decimals(range)
+  local st = self.state
+  local groups = {}
+  local first = range.r1
+  if first == 1 and range.r2 > 1 and st.has_separator then
+    first = 2
+  end
+  for r = first, range.r2 do
+    for c = range.c1, range.c2 do
+      if engine.parse_number(st.cells[r][c].raw) ~= nil then
+        local key = range.r1 == range.r2 and 1 or c
+        groups[key] = groups[key] or {}
+        table.insert(groups[key], st.cells[r][c])
+      end
+    end
+  end
+  for _, cells in pairs(groups) do
+    local most = 0
+    for _, cell in ipairs(cells) do
+      most = math.max(most, engine.get_current_decimals(cell))
+    end
+    for _, cell in ipairs(cells) do
+      if engine.get_current_decimals(cell) ~= most then
+        cell.decimals = most
+        st.modified = true
+      end
+    end
+  end
+end
+
+--- Add `n` to every number in a range. Empty cells and formulas are left alone.
+---@param n number
+---@param range masu.Range
+---@param progressive boolean Add n, 2n, 3n, ... (g<C-a>)
+function Session:increment(n, range, progressive)
+  local st = self.state
+  local step = n
+  for r = range.r1, range.r2 do
+    for c = range.c1, range.c2 do
+      local cell = st.cells[r][c]
+      -- One step is what is shown as 1: 12% -> 13%
+      local value = not cell.formula and engine.increment(cell.raw, cell.percent and step / 100 or step)
+      if value then
+        cell.raw = value
+        st.modified = true
+        step = progressive and step + n or step
+      end
+    end
+  end
+  self:finish_range(range)
 end
 
 --- Toggle 3-digit comma separator for numeric cells in selection.
@@ -589,147 +671,495 @@ function Session:set_active_cell_value(value)
   self:render()
 end
 
---- Prompt user via vim.ui.input to edit the active cell.
----@param formula_mode boolean|nil If true, prefill '=' when cell has no formula
-function Session:edit_cell(formula_mode)
+--- Open the cell editor on the active cell.
+---@param opts { blank?: boolean, at_start?: boolean, normal_mode?: boolean, apply?: fun(value: string), again?: fun(value: string) }|nil
+function Session:edit_cell(opts)
+  opts = opts or {}
   local st = self.state
-  local cell = st.cells[st.cursor.r][st.cursor.c]
-  local ref = parser.cell_ref(st.cursor.r, st.cursor.c)
+  local r, c = st.cursor.r, st.cursor.c
+  local cell = st.cells[r][c]
+  local default_val = opts.blank and "" or cell.formula or cell.raw or ""
 
-  local default_val
-  if formula_mode then
-    default_val = cell.formula or "="
-  else
-    default_val = cell.formula or cell.raw or ""
-  end
-
-  local prompt = formula_mode and string.format("[%s] Formula: ", ref) or string.format("[%s] Value: ", ref)
-
-  vim.ui.input({
-    prompt = prompt,
+  local span = self.cell_spans[r][c]
+  editor.open({
+    win = self.win,
+    line = span.line,
+    col = span.start_col,
+    r = r,
+    c = c,
+    state = st,
     default = default_val,
-  }, function(input)
-    if input == nil then
+    at_start = opts.at_start,
+    normal_mode = opts.normal_mode,
+    on_submit = function(value, direction)
+      if opts.apply then
+        opts.apply(value)
+        self.last_change.value = value
+        self.last_change.r, self.last_change.c = r, c
+      elseif value ~= (cell.formula or cell.raw or "") or self:has_preparation() then
+        self.uncommitted = nil
+        self:set_active_cell_value(value)
+        self:set_repeat(opts.again or function(v)
+          self:set_active_cell_value(v)
+        end, value)
+      end
+      if direction then
+        self.uncommitted = nil -- nothing left to take back, and the cursor moves on
+        if direction == "down" then
+          self:jump(st.cursor.r + 1, nil)
+          return false
+        end
+        local next_r, next_c = operators.step(st, direction)
+        local moved = next_r ~= st.cursor.r or next_c ~= st.cursor.c
+        self:jump(next_r, next_c)
+        return moved
+      end
+    end,
+    on_close = function(continue, inserting)
+      self:rollback()
+      if continue then
+        vim.api.nvim_set_current_win(self.win)
+        self:edit_cell({ normal_mode = not inserting })
+        return
+      end
       if vim.api.nvim_win_is_valid(self.win) then
         vim.api.nvim_set_current_win(self.win)
+        -- Leaving insert mode shifts the cursor; put it back on the active cell
+        vim.schedule(function()
+          self:render()
+        end)
       end
-      return
-    end
-    self:set_active_cell_value(input)
-    if vim.api.nvim_win_is_valid(self.win) then
-      vim.api.nvim_set_current_win(self.win)
-    end
+    end,
+  })
+end
+
+--- Whether edit_prepared() changed the table for the edit in progress.
+---@return boolean
+function Session:has_preparation()
+  return self.uncommitted ~= nil and state_mod.snapshot(self.state, self.snap) ~= self.snap
+end
+
+--- Take back changes made for an edit that was not confirmed (see edit_prepared).
+function Session:rollback()
+  local before = self.uncommitted
+  if not before then
+    return
+  end
+  self.uncommitted = nil
+  state_mod.restore(self.state, self.snap)
+  self.state.modified = before.modified
+  self.state.cursor = before.cursor
+  self.state.anchor = vim.deepcopy(before.cursor)
+end
+
+--- Put the cursor where `A` enters text: right of the last non-empty cell of the row.
+--- Adds a column when the row is full.
+function Session:goto_append()
+  local st = self.state
+  local c = st.ncols
+  while c >= 1 and (st.cells[st.cursor.r][c].rendered or "") == "" do
+    c = c - 1
+  end
+  if c == st.ncols then
+    state_mod.append_column(st)
+  end
+  self:jump(nil, c + 1)
+end
+
+--- Edit a cell that `prepare` makes room for and moves to. Together they are one undo step, and
+--- cancelling takes back the preparation as well.
+---@param prepare fun()
+--- Confirming an empty value keeps it (an added cell or column).
+function Session:edit_prepared(prepare)
+  local st = self.state
+  local function begin()
+    st.selection_mode = "none"
+    self.uncommitted = { modified = st.modified, cursor = vim.deepcopy(st.cursor) }
+    prepare()
+  end
+  begin()
+  self:edit_cell({
+    again = function(value)
+      begin()
+      self.uncommitted = nil
+      self:set_active_cell_value(value)
+    end,
+  })
+end
+
+--- `gi` / `ga`: insert a cell at / after the cursor, shifting the rest of the row to the right.
+---@param offset 0|1
+function Session:edit_inserted(offset)
+  self:edit_prepared(function()
+    local st = self.state
+    local c = st.cursor.c + offset
+    state_mod.insert_cells(st, st.cursor.r, st.cursor.r, c)
+    self:jump(nil, c)
   end)
 end
 
---- Clear cell values and formulas across the current selection.
-function Session:clear_cells()
+--- `go` / `gO`: insert empty columns right / left of the cursor and move there.
+---@param offset 0|1
+---@param count number
+function Session:insert_columns(offset, count)
   local st = self.state
-  local r1, c1, r2, c2 = state_mod.get_selection_bounds(st)
-  for r = r1, r2 do
-    for c = c1, c2 do
-      local cell = st.cells[r][c]
-      cell.raw = ""
-      cell.formula = nil
-      cell.decimals = nil
-      cell.comma = false
-      cell.percent = false
-      cell.rendered = ""
-    end
+  local c = st.cursor.c + offset
+  for _ = 1, count do
+    state_mod.insert_cells(st, 1, st.nrows, c, true)
   end
-  st.modified = true
-  self:render()
+  st.cursor.c = c
+  self:clear_selection_mode()
 end
 
---- Insert / auto-calculate SUM cell(s) at the end (below or right) of the selection.
-function Session:auto_sum()
+--- `I`: edit the first cell of the row from its start.
+function Session:edit_first()
+  self.state.selection_mode = "none"
+  self:jump(nil, 1)
+  self:edit_cell({
+    at_start = true,
+    again = function(value)
+      self:jump(nil, 1)
+      self:set_active_cell_value(value)
+    end,
+  })
+end
+
+local function echo(msg)
+  vim.api.nvim_echo({ { "masu: " .. msg } }, false, {})
+end
+
+--- Copy a block of cells to the clipboard (keeps formulas/formats) and to a register (as TSV).
+---@param kind "cell"|"row"|"col"
+---@param r1 number
+---@param c1 number
+---@param r2 number
+---@param c2 number
+---@param register string|nil
+function Session:copy_block(kind, r1, c1, r2, c2, register)
   local st = self.state
+  local cells, text = {}, {}
+  for r = r1, r2 do
+    local row, trow = {}, {}
+    for c = c1, c2 do
+      row[#row + 1] = state_mod.copy_cell(st.cells[r][c])
+      trow[#trow + 1] = st.cells[r][c].rendered or ""
+    end
+    cells[#cells + 1] = row
+    text[#text + 1] = trow
+  end
+
+  local reg = register or vim.v.register
+  local regtype = (kind == "row" or r2 > r1) and "V" or "v"
+  local lines = parser.serialize_tsv(text)
+  -- Like a native yank, also fill the unnamed register: write-only clipboard providers (OSC 52) read it back
+  if reg == "+" or reg == "*" then
+    vim.fn.setreg('"', lines, regtype)
+  end
+  if not pcall(vim.fn.setreg, reg, lines, regtype) then
+    vim.fn.setreg('"', lines, regtype)
+  end
+  clipboard = {
+    kind = kind,
+    r = r1,
+    c = c1,
+    cells = cells,
+    alignments = kind == "col" and vim.list_slice(st.alignments, c1, c2) or nil,
+    text = table.concat(lines, "\n"),
+  }
+  return clipboard
+end
+
+--- Operator `y`.
+---@param range masu.Range
+---@param register string
+function Session:yank_range(range, register)
+  self:copy_block(range.rows and "row" or range.cols and "col" or "cell", range.r1, range.c1, range.r2, range.c2, register)
+  self:finish_range(range)
+  echo(string.format("copied %s:%s", parser.cell_ref(range.r1, range.c1), parser.cell_ref(range.r2, range.c2)))
+end
+
+--- Operator `d`: rows are removed, cells are emptied (the table keeps its shape).
+--- Operator `gd` (close_gap): the cells to the right move into the gap; whole columns are removed.
+---@param range masu.Range
+---@param register string
+---@param close_gap boolean|nil
+function Session:delete_range(range, register, close_gap)
+  local st = self.state
+  if range.rows then
+    self:copy_block("row", range.r1, 1, range.r2, st.ncols, register)
+    for _ = range.r1, range.r2 do
+      state_mod.delete_row(st, range.r1)
+    end
+  else
+    local kind = range.cols and "col" or "cell"
+    self:copy_block(kind, range.r1, range.c1, range.r2, range.c2, register).moved = true
+    if close_gap then
+      state_mod.delete_cells(st, range.r1, range.c1, range.r2, range.c2)
+    else
+      self:clear_range(range)
+    end
+  end
+  self:finish_range(range)
+end
+
+--- Operator `c`: empty the range and edit its first cell. Nothing is lost if the editor is cancelled.
+---@param range masu.Range
+---@param register string
+---@param value string|nil Use this value instead of opening the editor (for `.`)
+function Session:change_range(range, register, value)
+  local st = self.state
+  self:copy_block(range.rows and "row" or "cell", range.r1, range.c1, range.r2, range.c2, register)
+  st.cursor = { r = range.r1, c = range.c1 }
+  self:clear_selection_mode()
+  local function apply(v)
+    if range.r1 ~= range.r2 or range.c1 ~= range.c2 then
+      self:clear_range(range)
+    end
+    self:set_active_cell_value(v)
+  end
+  if value then
+    apply(value)
+  else
+    -- Not from within operatorfunc: opening a window and entering insert mode must happen afterwards
+    vim.schedule(function()
+      self:edit_cell({ blank = true, apply = apply })
+    end)
+  end
+end
+
+--- Leave selection mode with the cursor at the start of the range, as after an operator in Vim.
+---@param range masu.Range
+function Session:finish_range(range)
+  local st = self.state
+  st.cursor = { r = range.r1, c = range.rows and st.cursor.c or range.c1 }
+  self:clear_selection_mode()
+end
+
+--- Remember how to repeat the last change with `.`.
+---@param fn fun(value: string|nil)
+---@param value string|nil Text entered by the change
+function Session:set_repeat(fn, value)
+  local cur = self.state.cursor
+  self.last_change = { run = fn, value = value, r = cur.r, c = cur.c }
+end
+
+--- `.`: repeat the last change at the cursor. Formulas are adjusted as if they were copied.
+function Session:repeat_change()
+  local last, cur = self.last_change, self.state.cursor
+  if not last then
+    return
+  end
+  local value = last.value
+  if value and value:sub(1, 1) == "=" then
+    value = state_mod.translate_formula(value, cur.r - last.r, cur.c - last.c)
+  end
+  last.run(value)
+end
+
+--- Read what should be pasted: our own cells if the register still holds them, else its text as TSV.
+---@return table|nil
+local function read_clipboard()
+  local ok, text = pcall(vim.fn.getreg, vim.v.register)
+  -- Clipboard tools may add or drop the final newline
+  if not ok or text == "" or (clipboard and text:gsub("\n$", "") == clipboard.text) then
+    return clipboard
+  end
+  local lines = vim.split((text:gsub("\r\n", "\n"):gsub("\n$", "")), "\n", { plain = true })
+  local cells = {}
+  for i, row in ipairs(parser.parse_tsv(lines).rows) do
+    cells[i] = vim.tbl_map(function(value)
+      local cell = state_mod.new_cell(value, nil)
+      if value:sub(1, 1) == "=" then
+        cell.formula = value
+      end
+      return cell
+    end, row)
+  end
+  return { kind = "text", cells = cells, moved = true }
+end
+
+--- Paste at the active cell.
+--- Copied rows are inserted as rows below the cursor row ("before": above it).
+--- Cells overwrite: the block starts at the cursor and extends right ("before": it ends at the cursor
+--- and extends left). With `shift` they are inserted after ("before": at) the cursor instead, moving
+--- the rest of the row to the right.
+--- The table grows as needed, and a selection that is a multiple of the copied size is filled.
+---@param opts { before?: boolean, shift?: boolean, count?: number }|nil count: repeat inserted content
+function Session:paste(opts)
+  opts = opts or {}
+  local st = self.state
+  local clip = read_clipboard()
+  if not clip then
+    vim.notify("masu: nothing to paste", vim.log.levels.WARN)
+    return
+  end
+
+  local selecting = st.selection_mode ~= "none"
+  local count = opts.count or 1
+  local h, w = #clip.cells, #clip.cells[1]
   local r1, c1, r2, c2 = state_mod.get_selection_bounds(st)
+  -- Size of the pasted area; the copied block is repeated to fill it
+  local rows, cols = h, w
+  local cursor_c
 
-  -- Case 1: Single cell selected -> look upward, then leftward for contiguous numeric cells
-  if r1 == r2 and c1 == c2 then
-    local cr, cc = r1, c1
-    local cur_cell = st.cells[cr][cc]
-    local cur_is_empty = (cur_cell.raw == "" and cur_cell.formula == nil)
-
-    -- Try contiguous numeric cells above
-    local top_r = nil
-    local bottom_r = cur_is_empty and (cr - 1) or cr
-    if bottom_r >= 1 and engine.parse_number(st.cells[bottom_r][cc].raw) ~= nil then
-      top_r = bottom_r
-      while top_r > 1 and engine.parse_number(st.cells[top_r - 1][cc].raw) ~= nil do
-        top_r = top_r - 1
-      end
-      local target_r = cur_is_empty and cr or (cr + 1)
-      if target_r > st.nrows then
-        state_mod.insert_row(st, st.nrows + 1)
-      end
-      local range_str = parser.cell_ref(top_r, cc) .. ":" .. parser.cell_ref(bottom_r, cc)
-      st.cells[target_r][cc].formula = "=SUM(" .. range_str .. ")"
-      st.cursor = { r = target_r, c = cc }
-      st.anchor = { r = target_r, c = cc }
-      st.selection_mode = "none"
-      st.modified = true
-      self:render()
-      return
+  if clip.kind == "row" and (opts.shift or not selecting) then
+    -- Whole rows (yy, dd, V + y) become new rows like in Vim; select a target to overwrite instead
+    rows = h * count
+    r1, c1 = opts.before and r1 or r2 + 1, 1
+    for _ = 1, rows do
+      state_mod.insert_row(st, r1)
     end
-
-    -- Try contiguous numeric cells to the left
-    local left_c = nil
-    local right_c = cur_is_empty and (cc - 1) or cc
-    if right_c >= 1 and engine.parse_number(st.cells[cr][right_c].raw) ~= nil then
-      left_c = right_c
-      while left_c > 1 and engine.parse_number(st.cells[cr][left_c - 1].raw) ~= nil do
-        left_c = left_c - 1
-      end
-      local target_c = cur_is_empty and cc or (cc + 1)
-      if target_c > st.ncols then
-        state_mod.append_column(st)
-      end
-      local range_str = parser.cell_ref(cr, left_c) .. ":" .. parser.cell_ref(cr, right_c)
-      st.cells[cr][target_c].formula = "=SUM(" .. range_str .. ")"
-      st.cursor = { r = cr, c = target_c }
-      st.anchor = { r = cr, c = target_c }
-      st.selection_mode = "none"
-      st.modified = true
-      self:render()
-      return
+    cursor_c = st.cursor.c
+  elseif opts.shift then
+    cols = w * count
+    r1 = clip.kind == "col" and clip.r or r1
+    c1 = opts.before and c1 or c2 + 1
+    while st.nrows < r1 + rows - 1 do
+      state_mod.insert_row(st, st.nrows + 1)
     end
-
-    vim.notify("masu: no numeric cells found to SUM", vim.log.levels.WARN)
-    return
-  end
-
-  -- Case 2: Single-row multi-column selection -> insert SUM to the right
-  if r1 == r2 and c1 < c2 then
-    local target_c = c2 + 1
-    if target_c > st.ncols then
-      state_mod.append_column(st)
+    for _ = 1, cols do
+      state_mod.insert_cells(st, r1, r1 + rows - 1, c1, clip.kind == "col")
     end
-    local range_str = parser.cell_ref(r1, c1) .. ":" .. parser.cell_ref(r2, c2)
-    st.cells[r1][target_c].formula = "=SUM(" .. range_str .. ")"
-    st.cursor = { r = r1, c = target_c }
-    st.anchor = { r = r1, c = target_c }
-    st.selection_mode = "none"
-    st.modified = true
-    self:render()
-    return
+    for j = 0, clip.alignments and cols - 1 or -1 do
+      st.alignments[c1 + j] = clip.alignments[j % w + 1]
+    end
+    cursor_c = c1 + cols - 1
+  else
+    local sel_rows, sel_cols = r2 - r1 + 1, c2 - c1 + 1
+    rows = sel_rows % h == 0 and sel_rows or h
+    cols = sel_cols % w == 0 and sel_cols or w
+    if clip.kind == "row" then
+      c1, cols = 1, w
+      cursor_c = st.cursor.c
+    elseif clip.kind == "col" then
+      r1, rows = clip.r, h
+    end
+    if opts.before and not selecting then
+      cursor_c = c1
+      c1 = c1 - w + 1
+      if c1 < 1 then
+        vim.notify(string.format("masu: not enough columns to the left for %d cells", w), vim.log.levels.WARN)
+        return
+      end
+    end
+    while st.nrows < r1 + rows - 1 do
+      state_mod.insert_row(st, st.nrows + 1)
+    end
+  end
+  while st.ncols < c1 + cols - 1 do
+    state_mod.append_column(st)
   end
 
-  -- Case 3: Multi-row (single-column or 2D block) -> insert SUM below each selected column
-  local target_r = r2 + 1
-  if target_r > st.nrows then
-    state_mod.insert_row(st, st.nrows + 1)
+  for i = 0, rows - 1 do
+    for j = 0, cols - 1 do
+      local si, sj = i % h, j % w
+      local cell = state_mod.copy_cell(clip.cells[si + 1][sj + 1])
+      if cell.formula and not clip.moved then
+        cell.formula = state_mod.translate_formula(cell.formula, (r1 + i) - (clip.r + si), (c1 + j) - (clip.c + sj))
+      end
+      st.cells[r1 + i][c1 + j] = cell
+    end
   end
-  for c = c1, c2 do
-    local range_str = parser.cell_ref(r1, c) .. ":" .. parser.cell_ref(r2, c)
-    st.cells[target_r][c].formula = "=SUM(" .. range_str .. ")"
-  end
-  st.cursor = { r = target_r, c = c1 }
-  st.anchor = { r = target_r, c = c1 }
-  st.selection_mode = "none"
+
   st.modified = true
-  self:render()
+  st.cursor = { r = r1, c = cursor_c or c1 }
+  self:clear_selection_mode()
+end
+
+--- Record the current contents as an undo step if they changed since the last one.
+function Session:commit()
+  if self.uncommitted then
+    return
+  end
+  local st = self.state
+  local snap = state_mod.snapshot(st, self.snap)
+  if self.snap and snap ~= self.snap then
+    self.undo_stack[#self.undo_stack + 1] = { snap = self.snap, r = st.cursor.r, c = st.cursor.c }
+    if #self.undo_stack > UNDO_LIMIT then
+      table.remove(self.undo_stack, 1)
+    end
+    self.redo_stack = {}
+  end
+  self.snap = snap
+end
+
+---@param from table[]
+---@param to table[]
+---@param label string
+function Session:time_travel(from, to, label)
+  local st = self.state
+  for _ = 1, vim.v.count1 do
+    local entry = table.remove(from)
+    if not entry then
+      echo("already at " .. label)
+      break
+    end
+    to[#to + 1] = { snap = self.snap, r = entry.r, c = entry.c }
+    state_mod.restore(st, entry.snap)
+    self.snap = entry.snap
+    st.cursor = { r = entry.r, c = entry.c }
+    st.modified = self.snap ~= self.saved_snap
+  end
+  self:clear_selection_mode()
+end
+
+function Session:undo()
+  self:time_travel(self.undo_stack, self.redo_stack, "oldest change")
+end
+
+function Session:redo()
+  self:time_travel(self.redo_stack, self.undo_stack, "newest change")
+end
+
+--- Show all keymaps in a floating window.
+function Session:show_help()
+  local lines = {}
+  for _, k in ipairs(self.keys) do
+    lines[#lines + 1] = string.format("  %-10s %s", k[1], k[2])
+  end
+  lines[#lines + 1] = ""
+  lines[#lines + 1] = "  Formulas (press i, then type =)"
+  for _, f in ipairs(engine.FUNCTIONS) do
+    lines[#lines + 1] = string.format("  %-22s %s", f.signature, f.desc)
+  end
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.bo[buf].bufhidden = "wipe"
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.bo[buf].modifiable = false
+  local width = math.min(64, vim.o.columns - 4)
+  local height = math.max(1, math.min(#lines, vim.o.lines - 6))
+  local win = vim.api.nvim_open_win(buf, true, {
+    relative = "editor",
+    row = math.max(0, math.floor((vim.o.lines - height) / 2) - 1),
+    col = math.max(0, math.floor((vim.o.columns - width) / 2)),
+    width = width,
+    height = height,
+    style = "minimal",
+    border = "rounded",
+    title = " masu.nvim keys (q to close) ",
+    zindex = 70,
+  })
+  vim.wo[win].winbar = ""
+  for _, lhs in ipairs({ "q", "<Esc>", "g?" }) do
+    vim.keymap.set("n", lhs, function()
+      pcall(vim.api.nvim_win_close, win, true)
+      if vim.api.nvim_win_is_valid(self.win) then
+        vim.api.nvim_set_current_win(self.win)
+      end
+    end, { buffer = buf, nowait = true })
+  end
+end
+
+--- Empty all cells in a range.
+---@param range masu.Range
+function Session:clear_range(range)
+  local st = self.state
+  for r = range.r1, range.r2 do
+    for c = range.c1, range.c2 do
+      st.cells[r][c] = state_mod.new_cell("", nil)
+    end
+  end
+  st.modified = true
 end
 
 --- Insert an empty row below the cursor row.
@@ -754,44 +1184,26 @@ function Session:insert_row_above()
   self:render()
 end
 
---- Delete current row (or all selected rows in row selection mode).
-function Session:delete_row()
-  local st = self.state
-  if st.selection_mode == "row" then
-    local r1, _, r2, _ = state_mod.get_selection_bounds(st)
-    for _ = r1, r2 do
-      state_mod.delete_row(st, r1)
-    end
-    st.cursor.r = math.min(r1, st.nrows)
-  else
-    state_mod.delete_row(st, st.cursor.r)
-  end
-  st.selection_mode = "none"
-  st.anchor = { r = st.cursor.r, c = st.cursor.c }
-  self:render()
-end
-
---- Change output format used when writing back to the source buffer.
+--- Change the format written by the next save.
 ---@param fmt string
 ---@return boolean ok
 function Session:set_output_format(fmt)
+  local st = self.state
   local norm = parser.normalize_format(fmt)
   if not norm then
-    vim.notify("masu: unsupported format: " .. tostring(fmt), vim.log.levels.WARN)
+    vim.notify("masu: unsupported format: " .. fmt .. " (expected: markdown, csv, tsv, space)", vim.log.levels.ERROR)
     return false
   end
-  self.state.output_format = norm
+  st.output_format = norm
+  st.modified = st.modified or norm ~= st.format
   self:render()
   return true
 end
 
---- Prompt user via vim.ui.select to pick output format (optionally saving immediately).
----@param and_save boolean
-function Session:choose_output_format(and_save)
+--- Pick the output format with vim.ui.select.
+function Session:choose_output_format()
   local st = self.state
-  local all_formats = { "markdown", "csv", "tsv", "space" }
-
-  -- Put "markdown" first when editing inside a Markdown buffer, otherwise current output format
+  -- Put "markdown" first when editing inside a Markdown buffer, otherwise the current output format
   local preferred = st.output_format or st.format
   if vim.api.nvim_buf_is_valid(st.src_buf) then
     local ft = (vim.bo[st.src_buf].filetype or ""):lower()
@@ -802,40 +1214,20 @@ function Session:choose_output_format(and_save)
   end
 
   local choices = { preferred }
-  for _, f in ipairs(all_formats) do
+  for _, f in ipairs({ "markdown", "csv", "tsv", "space" }) do
     if f ~= preferred then
       choices[#choices + 1] = f
     end
   end
 
-  local labels = {
-    markdown = "markdown (Markdown table)",
-    csv = "csv (comma-separated)",
-    tsv = "tsv (tab-separated)",
-    space = "space (space-separated)",
-  }
-
   vim.ui.select(choices, {
-    prompt = and_save and "Write back as format:" or "Set output format:",
+    prompt = "Output format:",
     format_item = function(item)
-      local tag = (item == (st.output_format or st.format)) and " [current]" or ""
-      return (labels[item] or item) .. tag
+      return item .. (item == (st.output_format or st.format) and " [current]" or "")
     end,
   }, function(choice)
-    if not choice then
-      if vim.api.nvim_win_is_valid(self.win) then
-        vim.api.nvim_set_current_win(self.win)
-      end
-      return
-    end
-    st.output_format = choice
-    if and_save then
-      if self:save(choice) and self.config.close_on_save then
-        self:close()
-        return
-      end
-    else
-      self:render()
+    if choice then
+      self:set_output_format(choice)
     end
     if vim.api.nvim_win_is_valid(self.win) then
       vim.api.nvim_set_current_win(self.win)
@@ -843,7 +1235,96 @@ function Session:choose_output_format(and_save)
   end)
 end
 
---- Write serialized table back to the source buffer in a single nvim_buf_set_lines call.
+--- Map the line range first..last of `old` to the same place in `new` by diffing them.
+---@param old string[]
+---@param new string[]
+---@param first number 1-based
+---@param last number 1-based inclusive
+---@return number first
+---@return number last (first - 1 if the lines are gone)
+---@return boolean unchanged false when lines inside the range differ
+function M.map_range(old, new, first, last)
+  local diff = vim.text and vim.text.diff or vim.diff
+  local hunks = diff(table.concat(old, "\n") .. "\n", table.concat(new, "\n") .. "\n", {
+    result_type = "indices",
+    linematch = 60,
+  })
+  local new_first, new_last, unchanged = first, last, true
+  for _, h in ipairs(hunks) do
+    local a1, ca, b1, cb = h[1], h[2], h[3], h[4]
+    if ca == 0 then
+      a1 = a1 + 1 -- pure insertion: placed before old line a1
+    end
+    if cb == 0 then
+      b1 = b1 + 1
+    end
+    local a2 = a1 + ca - 1
+    if a1 > last then
+      break
+    elseif a2 < first and a1 <= first then
+      new_first = new_first + cb - ca
+      new_last = new_last + cb - ca
+    else
+      unchanged = false
+      if a1 < first then
+        new_first = b1 + math.min(first - a1, cb)
+      end
+      if a2 > last then
+        new_last = b1 + cb - 1 - math.min(a2 - last, cb)
+      else
+        new_last = new_last + cb - ca
+      end
+    end
+  end
+  return new_first, math.max(new_last, new_first - 1), unchanged
+end
+
+--- Remember where the table is in the source buffer and what the buffer looks like.
+---@param first number 1-based
+---@param last number 1-based inclusive
+function Session:track_source(first, last)
+  self.state.start_line, self.state.end_line = first, last
+  self.src_lines = vim.api.nvim_buf_get_lines(self.state.src_buf, 0, -1, false)
+end
+
+--- Find the table in the source buffer again, which may have been edited since.
+---@return number first
+---@return number last
+---@return boolean unchanged false when the table itself was edited
+function Session:locate_source()
+  local st = self.state
+  local lines = vim.api.nvim_buf_get_lines(st.src_buf, 0, -1, false)
+  if st.is_full_buffer then
+    return 1, #lines, vim.deep_equal(lines, self.src_lines)
+  end
+  return M.map_range(self.src_lines, lines, st.start_line, st.end_line)
+end
+
+--- Write the source buffer to its file (does nothing for buffers without a file).
+---@return boolean ok
+function Session:write_source_file()
+  local buf = self.state.src_buf
+  local name = vim.api.nvim_buf_get_name(buf)
+  local bt = vim.bo[buf].buftype
+  if name == "" or (bt ~= "" and bt ~= "acwrite") then
+    echo("updated the source buffer (it has no file)")
+    return true
+  end
+  local ok, err = pcall(vim.api.nvim_buf_call, buf, function()
+    vim.cmd("silent write")
+  end)
+  if not ok or vim.bo[buf].modified then
+    vim.notify("masu: could not write " .. name .. ": " .. tostring(err), vim.log.levels.ERROR)
+    return false
+  end
+  -- Format-on-save may have changed the buffer
+  local first, last = self:locate_source()
+  self:track_source(first, last)
+  echo("wrote " .. vim.fn.fnamemodify(name, ":~:."))
+  return true
+end
+
+--- Write the table back to the source buffer (as one undo step) and save its file.
 ---@param target_format string|nil Optional output format override ("markdown"|"tsv"|"csv"|"space")
 ---@return boolean ok
 function Session:save(target_format)
@@ -866,6 +1347,15 @@ function Session:save(target_format)
     end
     out_fmt = norm
   end
+
+  local first, last, unchanged = self:locate_source()
+  if
+    not unchanged
+    and vim.fn.confirm("masu: the table was edited in the source buffer. Overwrite it?", "&Yes\n&No", 2) ~= 1
+  then
+    return false
+  end
+  st.start_line, st.end_line = first, last
 
   engine.recalculate(st)
   local rendered_rows = state_mod.get_rendered_rows(st)
@@ -911,10 +1401,62 @@ function Session:save(target_format)
   vim.api.nvim_buf_set_lines(st.src_buf, st.start_line - 1, st.end_line, false, out_lines)
   st.format = out_fmt
   st.output_format = out_fmt
-  st.end_line = st.start_line + #out_lines - 1
-  st.modified = false
+  self:track_source(st.start_line, st.start_line + #out_lines - 1)
+
+  local ok = self:write_source_file()
+  st.modified = not ok
   self:render()
-  return true
+  self.saved_snap = ok and self.snap or nil
+  return ok
+end
+
+--- Make :w, :wq, :x and :e work in the spreadsheet buffer, and add :MasuFormat.
+function Session:setup_commands()
+  vim.api.nvim_create_autocmd("CursorMoved", {
+    buffer = self.buf,
+    callback = function()
+      if vim.api.nvim_get_current_win() == self.win then
+        self:sync_cursor()
+      end
+    end,
+  })
+  vim.api.nvim_buf_create_user_command(self.buf, "MasuFormat", function(cmd)
+    if cmd.args == "" then
+      self:choose_output_format()
+    else
+      self:set_output_format(cmd.args)
+    end
+  end, {
+    nargs = "?",
+    complete = function(lead)
+      return vim.tbl_filter(function(f)
+        return vim.startswith(f, lead)
+      end, { "markdown", "csv", "tsv", "space" })
+    end,
+    desc = "masu: set the format written by :w",
+  })
+  local name = vim.api.nvim_buf_get_name(self.buf)
+  vim.api.nvim_create_autocmd("BufWriteCmd", {
+    buffer = self.buf,
+    nested = true, -- run BufWritePre / BufWritePost (format on save, ...) of the source file
+    callback = function(ev)
+      if ev.file ~= name and ev.match ~= name then
+        vim.notify("masu: use :w without a file name", vim.log.levels.ERROR)
+        return
+      end
+      if self:save() and self.config.close_on_save then
+        vim.schedule(function()
+          self:close()
+        end)
+      end
+    end,
+  })
+  vim.api.nvim_create_autocmd("BufReadCmd", {
+    buffer = self.buf,
+    callback = function()
+      self:render()
+    end,
+  })
 end
 
 --- Close the spreadsheet scratch window and return focus to the source window.
@@ -932,7 +1474,9 @@ end
 
 --- Attach buffer-local keymaps per specification 5.3.
 function Session:setup_keymaps()
+  self.keys = {}
   local function map(lhs, fn, desc)
+    self.keys[#self.keys + 1] = { lhs, desc }
     vim.keymap.set("n", lhs, fn, {
       buffer = self.buf,
       noremap = true,
@@ -942,66 +1486,104 @@ function Session:setup_keymaps()
     })
   end
 
-  -- Movement
-  map("h", function() self:move(0, -1) end, "Move left")
-  map("j", function() self:move(1, 0) end, "Move down")
-  map("k", function() self:move(-1, 0) end, "Move up")
-  map("l", function() self:move(0, 1) end, "Move right")
-  map("<Left>", function() self:move(0, -1) end, "Move left")
-  map("<Down>", function() self:move(1, 0) end, "Move down")
-  map("<Up>", function() self:move(-1, 0) end, "Move up")
-  map("<Right>", function() self:move(0, 1) end, "Move right")
-  map("<Tab>", function() self:move(0, 1) end, "Next cell")
-  map("<S-Tab>", function() self:move(0, -1) end, "Previous cell")
-  map("0", function() self:jump(nil, 1) end, "First column")
-  map("$", function() self:jump(nil, self.state.ncols) end, "Last column")
-  map("gg", function() self:jump(1, nil) end, "First row")
-  map("G", function() self:jump(self.state.nrows, nil) end, "Last row")
+  local function edit(opts)
+    return function() self:edit_cell(opts) end
+  end
+
+  --- Map a change that `.` can repeat
+  local function change(lhs, fn, desc)
+    map(lhs, function()
+      local n = vim.v.count1
+      self:set_repeat(function()
+        fn(n)
+      end)
+      fn(n)
+    end, desc)
+  end
+
+  -- Movement, operators (y, d, c) and their shorthands.
+  -- Other motions (/, <C-d>, H, mouse, ...) are native: see sync_cursor()
+  operators.setup(self, map)
 
   -- Selection
-  map("v", function() self:toggle_selection("cell") end, "Toggle cell range selection")
-  map("V", function() self:toggle_selection("row") end, "Toggle row selection")
-  map("<C-v>", function() self:toggle_selection("col_data") end, "Toggle column data selection")
-  map("gV", function() self:toggle_selection("col_all") end, "Toggle full column selection")
-  map("ga", function() self:toggle_selection("all") end, "Select entire table")
-  map("o", function() self:handle_o() end, "Swap selection anchor/cursor or insert row below")
+  map("v", function() self:toggle_selection("cell") end, "Select cells")
+  map("<C-v>", function() self:toggle_selection("cell") end, "Select cells")
+  map("V", function() self:toggle_selection("row") end, "Select rows")
+  map("gV", function() self:toggle_selection("col_all") end, "Select columns")
+  -- Excel-style shortcuts; terminals send Ctrl+Space as <C-Space> or <C-@>
+  map("<C-Space>", function() self:toggle_selection("col_all") end, "Select columns (like Excel)")
+  map("<C-@>", function() self:toggle_selection("col_all") end, "Select columns (like Excel)")
+  map("<S-Space>", function() self:toggle_selection("row") end, "Select rows (like Excel)")
   map("<Esc>", function() self:clear_selection_mode() end, "Clear selection")
 
-  -- Formatting
-  map("+", function() self:adjust_decimals(1) end, "Increase decimals")
-  map("-", function() self:adjust_decimals(-1) end, "Decrease decimals")
-  map(",", function() self:toggle_comma() end, "Toggle comma separator")
-  map("%", function() self:toggle_percent() end, "Toggle percent format")
-  map("r", function() self:reset_format() end, "Reset formatting")
-
-  -- Edit / Calculate
-  map("i", function() self:edit_cell(false) end, "Edit cell")
-  map("<CR>", function() self:edit_cell(false) end, "Edit cell")
-  map("=", function() self:edit_cell(true) end, "Enter formula")
-  map("s", function() self:auto_sum() end, "Auto SUM")
-  map("x", function() self:clear_cells() end, "Clear selected cells")
-
-  -- Row operations
-  map("O", function() self:insert_row_above() end, "Insert row above")
-  map("dd", function() self:delete_row() end, "Delete current row")
-
-  -- Save / Exit
-  local function save_action()
-    if self:save() and self.config.close_on_save then
-      self:close()
-    end
+  -- Edit
+  -- While selecting, "i" and "a" start a text object (viw, vip, ...)
+  for _, lhs in ipairs({ "i", "a" }) do
+    map(lhs, function()
+      if self.state.selection_mode ~= "none" then
+        operators.select_object(self, lhs)
+      else
+        self:edit_cell()
+      end
+    end, "Edit cell / text object while selecting")
   end
-  map("w", save_action, "Write back to source buffer")
-  map("<C-s>", save_action, "Write back to source buffer")
-  map("W", function() self:choose_output_format(true) end, "Write back with chosen output format")
-  map("gf", function() self:choose_output_format(false) end, "Change output format")
+  map("gi", function() self:edit_inserted(0) end, "Insert a cell here, shifting the row to the right")
+  map("ga", function() self:edit_inserted(1) end, "Insert a cell after this one, shifting the row to the right")
+  map("A", function() self:edit_prepared(function() self:goto_append() end) end, "Enter text after the last non-empty cell of the row")
+  map("I", function() self:edit_first() end, "Edit the first cell of the row from its start")
+  map("<CR>", edit(), "Edit cell")
+  map("o", function()
+    if self.state.selection_mode == "none" then
+      self:set_repeat(function() self:insert_row_below() end)
+    end
+    self:handle_o()
+  end, "Insert row below / swap selection ends")
+  change("O", function() self:insert_row_above() end, "Insert row above")
+
+  change("go", function(n) self:insert_columns(1, n) end, "Insert column to the right")
+  change("gO", function(n) self:insert_columns(0, n) end, "Insert column to the left")
+
+  -- Paste / Undo
+  change("p", function(n) self:paste({ count = n }) end, "Paste (rows: insert below, cells: from the cursor to the right)")
+  change("P", function(n) self:paste({ before = true, count = n }) end, "Paste (rows: insert above, cells: to the left, ending at the cursor)")
+  change("gp", function(n) self:paste({ shift = true, count = n }) end, "Insert after the cursor, shifting the row (rows: below)")
+  change("gP", function(n) self:paste({ before = true, shift = true, count = n }) end, "Insert at the cursor, shifting the row (rows: above)")
+  map(".", function() self:repeat_change() end, "Repeat the last change")
+  map("u", function() self:undo() end, "Undo")
+  map("<C-r>", function() self:redo() end, "Redo")
+
+  -- Number format (decimals: see the > and < operators): behind "g" so that Vim's and the user's own keys stay free
+  change("g,", function() self:toggle_comma() end, "Toggle thousands separator")
+  change("g%", function() self:toggle_percent() end, "Toggle percent")
+  change("g0", function() self:reset_format() end, "Reset number format")
+
   map("ZZ", function()
     if self:save() then
       self:close()
     end
-  end, "Write back and quit")
-  map("q", function() self:close() end, "Quit without writing")
+  end, "Save and quit (same as :wq)")
+  map("g?", function() self:show_help() end, "Show this help")
 end
+
+--- Keep which-key from attaching to spreadsheet buffers. Its buffer-local triggers (e.g. "ya")
+--- defeat <nowait>, so `y` would wait for more keys and `yp` could run a global mapping.
+local function disable_which_key()
+  local config = package.loaded["which-key.config"]
+  local ok, fts = pcall(function()
+    return config.disable.ft
+  end)
+  if ok and type(fts) == "table" and not vim.tbl_contains(fts, "masu") then
+    table.insert(fts, "masu")
+  end
+end
+
+--- Accepted values of `split.position`.
+M.SPLIT_POSITIONS = {
+  bottom = { modifier = "botright" },
+  top = { modifier = "topleft" },
+  right = { modifier = "botright", vertical = true },
+  left = { modifier = "topleft", vertical = true },
+}
 
 --- Open a new spreadsheet UI session for the given MasuState.
 ---@param st MasuState
@@ -1009,12 +1591,16 @@ end
 ---@return MasuSession
 function M.open(st, config)
   ensure_highlights()
+  disable_which_key()
   engine.recalculate(st)
 
   local buf = vim.api.nvim_create_buf(false, true)
-  vim.bo[buf].buftype = "nofile"
+  vim.bo[buf].buftype = "acwrite"
   vim.bo[buf].bufhidden = "wipe"
   vim.bo[buf].swapfile = false
+  local src_name = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(st.src_buf), ":t")
+  vim.api.nvim_buf_set_name(buf, string.format("masu://%d/%s", buf, src_name))
+  vim.b[buf].completion = false
   vim.bo[buf].filetype = "masu"
   vim.bo[buf].modifiable = false
 
@@ -1023,9 +1609,14 @@ function M.open(st, config)
 
   if config.window == "split" then
     local split_cfg = config.split or {}
-    local pos = split_cfg.position or "botright"
-    local height = split_cfg.height or math.min(math.max(6, #initial_lines + 2), math.floor(vim.o.lines * 0.5))
-    vim.cmd(string.format("%s %dsplit", pos, height))
+    local pos = M.SPLIT_POSITIONS[split_cfg.position or "bottom"] or M.SPLIT_POSITIONS.bottom
+    local total = pos.vertical and vim.o.columns or (vim.o.lines - vim.o.cmdheight)
+    local size = split_cfg.size or 0.5
+    if size <= 1 then
+      size = total * size
+    end
+    size = math.max(1, math.floor(size))
+    vim.cmd(string.format("%s %d%s", pos.modifier, size, pos.vertical and "vsplit" or "split"))
     win = vim.api.nvim_get_current_win()
     vim.api.nvim_win_set_buf(win, buf)
   else
@@ -1045,7 +1636,7 @@ function M.open(st, config)
 
   if config.window == "split" then
     vim.wo[win].statusline = string.format(
-      " masu.nvim (%s) │ i:edit =:formula v/V/C-v:sel +/-/,/%%%%:fmt s:sum w:save W:save-as ZZ:quit q:cancel ",
+      " masu.nvim (%s) │ " .. HINTS .. " ",
       format_badge(st)
     )
   end
@@ -1056,11 +1647,17 @@ function M.open(st, config)
     buf = buf,
     win = win,
     cell_spans = {},
+    part_at = M.part_at,
     status_text = "",
+    undo_stack = {},
+    redo_stack = {},
   }, Session)
 
+  session:track_source(st.start_line, st.end_line)
   session:setup_keymaps()
+  session:setup_commands()
   session:render()
+  session.saved_snap = session.snap
   return session
 end
 

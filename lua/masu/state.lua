@@ -27,7 +27,7 @@ local M = {}
 ---@field ncols number
 ---@field cursor { r: number, c: number }
 ---@field anchor { r: number, c: number }
----@field selection_mode "none"|"cell"|"row"|"col_data"|"col_all"|"all"
+---@field selection_mode "none"|"cell"|"row"|"col_all"
 ---@field modified boolean
 
 -- In-memory TSV metadata cache keyed by source bufnr
@@ -265,13 +265,8 @@ function M.get_selection_bounds(state)
     return math.min(ar, cr), math.min(ac, cc), math.max(ar, cr), math.max(ac, cc)
   elseif mode == "row" then
     return math.min(ar, cr), 1, math.max(ar, cr), state.ncols
-  elseif mode == "col_data" then
-    local start_r = state.nrows >= 2 and 2 or 1
-    return start_r, math.min(ac, cc), state.nrows, math.max(ac, cc)
   elseif mode == "col_all" then
     return 1, math.min(ac, cc), state.nrows, math.max(ac, cc)
-  elseif mode == "all" then
-    return 1, 1, state.nrows, state.ncols
   end
 
   return cr, cc, cr, cc
@@ -303,7 +298,7 @@ function M.shift_formula_rows(formula, at_row, delta)
 
   while i <= len do
     -- Range reference: e.g. B2:D5
-    local col1, row1_s, col2, row2_s = body:match("^([A-Za-z]+)(%d+):([A-Za-z]+)(%d+)", i)
+    local col1, row1_s, col2, row2_s = body:match("^(%$?[A-Za-z]+%$?)(%d+):(%$?[A-Za-z]+%$?)(%d+)", i)
     if col1 then
       local r1 = tonumber(row1_s)
       local r2 = tonumber(row2_s)
@@ -334,11 +329,11 @@ function M.shift_formula_rows(formula, at_row, delta)
       i = i + #col1 + #row1_s + 1 + #col2 + #row2_s
     else
       -- Identifier (could be function call or cell ref)
-      local ident = body:match("^([A-Za-z_][A-Za-z0-9_]*)", i)
+      local ident = body:match("^([A-Za-z_$][A-Za-z0-9_$]*)", i)
       if ident then
         local next_idx = i + #ident
         local next_non_ws = body:match("^%s*(.)", next_idx)
-        local col_part, row_part = ident:match("^([A-Za-z]+)(%d+)$")
+        local col_part, row_part = ident:match("^(%$?[A-Za-z]+%$?)(%d+)$")
         if next_non_ws ~= "(" and col_part and row_part then
           local r = tonumber(row_part)
           if delta > 0 and r >= at_row then
@@ -359,6 +354,248 @@ function M.shift_formula_rows(formula, at_row, delta)
   end
 
   return "=" .. table.concat(out)
+end
+
+---@class masu.Ref
+---@field abs_c string "$" or ""
+---@field c number
+---@field abs_r string "$" or ""
+---@field r number
+
+local function ref_string(ref)
+  if ref.r < 1 or ref.c < 1 then
+    return "#REF!"
+  end
+  return ref.abs_c .. parser.col_to_letters(ref.c) .. ref.abs_r .. ref.r
+end
+
+--- Rewrite the references in a formula. `fn(first, last)` gets a range, or a single cell as both
+--- arguments, and changes them in place; returning false makes the reference "#REF!" (an error).
+---@param formula string
+---@param fn fun(first: masu.Ref, last: masu.Ref): boolean|nil
+---@return string
+local function map_refs(formula, fn)
+  local function parse(i)
+    local abs_c, col, abs_r, row = formula:match("^(%$?)([A-Za-z]+)(%$?)(%d+)%f[^%w_$]", i)
+    if col then
+      return { abs_c = abs_c, c = parser.letters_to_col(col), abs_r = abs_r, r = tonumber(row) }, i + #abs_c + #col + #abs_r + #row
+    end
+  end
+
+  local out = {}
+  local i = 1
+  while i <= #formula do
+    local first, after = parse(i)
+    if first and not formula:match("^%s*%(", after) then
+      local last, range_end
+      if formula:sub(after, after) == ":" then
+        last, range_end = parse(after + 1)
+      end
+      if fn(first, last or first) == false then
+        out[#out + 1] = "#REF!"
+      else
+        out[#out + 1] = ref_string(first) .. (last and ":" .. ref_string(last) or "")
+      end
+      i = range_end or after
+    else
+      local tok = formula:match("^%d+%.?%d*[eE][+-]?%d+", i)
+        or formula:match("^%d+", i)
+        or formula:match("^[A-Za-z_$][A-Za-z0-9_$]*", i)
+        or formula:sub(i, i)
+      out[#out + 1] = tok
+      i = i + #tok
+    end
+  end
+  return table.concat(out)
+end
+
+--- Translate all cell references in a formula by (dr, dc), as when copying a cell elsewhere.
+--- Parts marked with "$" ($B$2, B$2, $B2) stay fixed.
+--- References that would leave the sheet become "#REF!" (evaluates to #ERR).
+---@param formula string
+---@param dr number
+---@param dc number
+---@return string
+function M.translate_formula(formula, dr, dc)
+  local function move(ref)
+    ref.r = ref.r + (ref.abs_r == "" and dr or 0)
+    ref.c = ref.c + (ref.abs_c == "" and dc or 0)
+  end
+  return map_refs(formula, function(first, last)
+    move(first)
+    if last ~= first then
+      move(last)
+    end
+  end)
+end
+
+--- Apply `fn` (see map_refs) to every formula of the sheet, for references within rows r1..r2.
+local function map_sheet_refs(state, r1, r2, fn)
+  for _, row in ipairs(state.cells) do
+    for _, cell in ipairs(row) do
+      if cell.formula then
+        cell.formula = map_refs(cell.formula, function(first, last)
+          if math.min(first.r, last.r) >= r1 and math.max(first.r, last.r) <= r2 then
+            return fn(first, last)
+          end
+        end)
+      end
+    end
+  end
+end
+
+--- Insert an empty cell at column `c` in rows r1..r2, shifting the cells from there to the right.
+--- Uses up an empty cell at the end of the rows, or else adds a column.
+---@param state MasuState
+---@param r1 number
+---@param r2 number
+---@param c number may be ncols + 1
+---@param whole_column boolean|nil The rows are a complete column: always add one, with its alignment
+function M.insert_cells(state, r1, r2, c, whole_column)
+  local room = c <= state.ncols and not whole_column
+  for r = r1, r2 do
+    local last = state.cells[r][state.ncols]
+    room = room and last.raw == "" and last.formula == nil
+  end
+  if not room then
+    M.append_column(state)
+    if whole_column then
+      table.insert(state.alignments, c, table.remove(state.alignments))
+    end
+  end
+  map_sheet_refs(state, r1, r2, function(first, last)
+    local single = first == last
+    if first.c >= c then
+      first.c = first.c + 1
+    end
+    if not single and last.c >= c then
+      last.c = last.c + 1
+    end
+  end)
+  for r = r1, r2 do
+    table.insert(state.cells[r], c, M.new_cell("", nil))
+    table.remove(state.cells[r])
+  end
+  state.modified = true
+end
+
+--- Delete columns c1..c2 of rows r1..r2, shifting the cells after them to the left.
+--- When this covers every row, the columns themselves are removed.
+---@param state MasuState
+---@param r1 number
+---@param c1 number
+---@param r2 number
+---@param c2 number
+function M.delete_cells(state, r1, c1, r2, c2)
+  local n = c2 - c1 + 1
+  map_sheet_refs(state, r1, r2, function(first, last)
+    local lo, hi = first, last
+    if lo.c > hi.c then
+      lo, hi = hi, lo
+    end
+    if lo.c >= c1 and hi.c <= c2 then
+      return false
+    end
+    local function shift(ref, inside)
+      if ref.c > c2 then
+        ref.c = ref.c - n
+      elseif ref.c >= c1 then
+        ref.c = inside
+      end
+    end
+    shift(lo, c1)
+    if hi ~= lo then
+      shift(hi, c1 - 1)
+    end
+  end)
+  for r = r1, r2 do
+    for _ = 1, n do
+      table.remove(state.cells[r], c1)
+      table.insert(state.cells[r], M.new_cell("", nil))
+    end
+  end
+  if r1 == 1 and r2 == state.nrows then
+    for _ = 1, math.min(n, state.ncols - 1) do
+      for r = 1, state.nrows do
+        table.remove(state.cells[r])
+      end
+      table.remove(state.alignments, c1)
+      state.ncols = state.ncols - 1
+    end
+    while #state.alignments < state.ncols do
+      state.alignments[#state.alignments + 1] = "default"
+    end
+  end
+  state.modified = true
+  M.clamp_cursor(state)
+end
+
+local function copy_cell(cell)
+  return {
+    raw = cell.raw,
+    formula = cell.formula,
+    decimals = cell.decimals,
+    comma = cell.comma,
+    percent = cell.percent,
+    rendered = cell.rendered,
+  }
+end
+M.copy_cell = copy_cell
+
+--- Take an immutable snapshot of the table contents for undo/redo.
+--- Unchanged rows and cells are shared with `prev`; returns `prev` itself if nothing changed.
+---@param state MasuState
+---@param prev table|nil
+---@return table
+function M.snapshot(state, prev)
+  local changed = not prev or prev.nrows ~= state.nrows or prev.ncols ~= state.ncols
+  local rows = {}
+  for r = 1, state.nrows do
+    local prow = prev and prev.cells[r]
+    local same = prow ~= nil and #prow == state.ncols
+    local row = {}
+    for c = 1, state.ncols do
+      local cell, p = state.cells[r][c], prow and prow[c]
+      if
+        p
+        and p.raw == cell.raw
+        and p.formula == cell.formula
+        and p.decimals == cell.decimals
+        and p.comma == cell.comma
+        and p.percent == cell.percent
+      then
+        row[c] = p
+      else
+        row[c] = copy_cell(cell)
+        same = false
+      end
+    end
+    rows[r] = same and prow or row
+    changed = changed or not same
+  end
+  if not changed then
+    return prev
+  end
+  return {
+    cells = rows,
+    nrows = state.nrows,
+    ncols = state.ncols,
+    alignments = vim.deepcopy(state.alignments),
+  }
+end
+
+--- Restore table contents from a snapshot.
+---@param state MasuState
+---@param snap table
+function M.restore(state, snap)
+  local cells = {}
+  for r, row in ipairs(snap.cells) do
+    cells[r] = vim.tbl_map(copy_cell, row)
+  end
+  state.cells = cells
+  state.nrows = snap.nrows
+  state.ncols = snap.ncols
+  state.alignments = vim.deepcopy(snap.alignments)
 end
 
 --- Insert a new empty row at 1-indexed position `at_row`.

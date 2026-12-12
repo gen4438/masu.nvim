@@ -385,7 +385,7 @@ end)
 --------------------------------------------------------------------------------
 -- 6. Rectangular selection modes, extmarks, movement, auto-SUM, row ops, split mode
 --------------------------------------------------------------------------------
-test("Selection modes (v, V, C-v, gV, ga, o, Esc) and extmark cell-only boundaries", function()
+test("Selection modes (v, V, C-v, gV, o, Esc) and extmark cell-only boundaries", function()
   local buf = make_buf({
     "| 項目 | A列 | B列 |",
     "| --- | ---: | ---: |",
@@ -408,7 +408,7 @@ test("Selection modes (v, V, C-v, gV, ga, o, Esc) and extmark cell-only boundari
   -- Check cell rect selection `v` and swap `o`
   sess:jump(2, 2)
   sess:toggle_selection("cell")
-  sess:move(1, 1) -- now anchor=(2,2), cursor=(3,3)
+  sess:jump(3, 3) -- now anchor=(2,2), cursor=(3,3)
   assert_eq({ state_mod.get_selection_bounds(sess.state) }, { 2, 2, 3, 3 })
 
   -- Verify extmarks do NOT include box border '│' or border padding
@@ -435,15 +435,8 @@ test("Selection modes (v, V, C-v, gV, ga, o, Esc) and extmark cell-only boundari
   sess:clear_selection_mode()
   sess:jump(2, 2)
   sess:toggle_selection("row")
-  sess:move(1, 0)
+  sess:jump(3)
   assert_eq({ state_mod.get_selection_bounds(sess.state) }, { 2, 1, 3, 3 })
-
-  -- Column data selection `<C-v>` excludes header row 1!
-  sess:clear_selection_mode()
-  sess:jump(1, 2)
-  sess:toggle_selection("col_data")
-  sess:move(0, 1)
-  assert_eq({ state_mod.get_selection_bounds(sess.state) }, { 2, 2, 4, 3 })
 
   -- Column full selection `gV` includes header row 1!
   sess:clear_selection_mode()
@@ -451,16 +444,12 @@ test("Selection modes (v, V, C-v, gV, ga, o, Esc) and extmark cell-only boundari
   sess:toggle_selection("col_all")
   assert_eq({ state_mod.get_selection_bounds(sess.state) }, { 1, 2, 4, 2 })
 
-  -- Entire table selection `ga`
-  sess:toggle_selection("all")
-  assert_eq({ state_mod.get_selection_bounds(sess.state) }, { 1, 1, 4, 3 })
-
   sess:close()
   masu.setup({ window = "float" })
   cleanup_buf(buf)
 end)
 
-test("Auto-SUM (vertical, horizontal, 2D, single-cell), row insert/delete with formula shifting", function()
+test("Row insert/delete with formula shifting", function()
   local buf = make_buf({
     "Item\tQ1\tQ2",
     "A\t10\t20",
@@ -469,22 +458,20 @@ test("Auto-SUM (vertical, horizontal, 2D, single-cell), row insert/delete with f
 
   local sess = masu.open({ bufnr = buf, cursor_line = 1 })
 
-  -- 2D selection B2:C3 -> auto_sum appends row 4 with SUM(B2:B3) and SUM(C2:C3)
-  sess:jump(2, 2)
-  sess:toggle_selection("cell")
-  sess:jump(3, 3)
-  sess:auto_sum()
+  state_mod.insert_row(sess.state, 4)
+  sess:jump(4, 2)
+  sess:set_active_cell_value("=SUM(B2:B3)")
+  sess:jump(4, 3)
+  sess:set_active_cell_value("=SUM(C2:C3)")
   assert_eq(sess.state.nrows, 4)
   assert_eq(sess.state.cells[4][2].formula, "=SUM(B2:B3)")
   assert_eq(sess.state.cells[4][2].rendered, "40")
   assert_eq(sess.state.cells[4][3].formula, "=SUM(C2:C3)")
   assert_eq(sess.state.cells[4][3].rendered, "60")
 
-  -- Horizontal selection B2:C2 -> auto_sum appends col D with SUM(B2:C2)
-  sess:jump(2, 2)
-  sess:toggle_selection("cell")
-  sess:jump(2, 3)
-  sess:auto_sum()
+  state_mod.append_column(sess.state)
+  sess:jump(2, 4)
+  sess:set_active_cell_value("=SUM(B2:C2)")
   assert_eq(sess.state.ncols, 4)
   assert_eq(sess.state.cells[2][4].formula, "=SUM(B2:C2)")
   assert_eq(sess.state.cells[2][4].rendered, "30")
@@ -502,19 +489,15 @@ test("Auto-SUM (vertical, horizontal, 2D, single-cell), row insert/delete with f
 
   -- Delete row 3 (`dd`) -> shifts SUM back to row 4 with B2:B3 = 40!
   sess:jump(3, 2)
-  sess:delete_row()
+  sess:delete_range({ rows = true, r1 = 3, r2 = 3, c1 = 1, c2 = sess.state.ncols }, '"')
   assert_eq(sess.state.nrows, 4)
   assert_eq(sess.state.cells[4][2].formula, "=SUM(B2:B3)")
   assert_eq(sess.state.cells[4][2].rendered, "40")
 
-  -- Single-cell auto_sum on empty D3 (to the right of 30, 40)
   sess:jump(3, 4)
-  sess:auto_sum()
-  -- D2 above is numeric (30), so single-cell checks above first -> SUM(D2:D2) = 30
-  assert_eq(sess.state.cells[3][4].formula, "=SUM(D2:D2)")
-
+  sess:set_active_cell_value("=SUM(D2:D2)")
   -- Clear selection (`x`)
-  sess:clear_cells()
+  sess:delete_range({ r1 = 3, r2 = 3, c1 = 4, c2 = 4 }, '"')
   assert_eq(sess.state.cells[3][4].raw, "")
   assert_eq(sess.state.cells[3][4].formula, nil)
 
@@ -522,7 +505,7 @@ test("Auto-SUM (vertical, horizontal, 2D, single-cell), row insert/delete with f
   cleanup_buf(buf)
 end)
 
-test(":MasuOpen command registration and single-undo write-back with ZZ / q", function()
+test(":MasuOpen command registration and single-undo write-back with ZZ / :q", function()
   local cmds = vim.api.nvim_get_commands({})
   assert_true(cmds.MasuOpen ~= nil, ":MasuOpen command must be registered")
 
@@ -536,14 +519,14 @@ test(":MasuOpen command registration and single-undo write-back with ZZ / q", fu
   local float_win = vim.api.nvim_get_current_win()
   assert_true(vim.bo[vim.api.nvim_win_get_buf(float_win)].filetype == "masu")
 
-  -- Press q to close without changing source buffer
-  vim.api.nvim_feedkeys("q", "x", false)
+  -- :q closes without changing source buffer
+  vim.cmd("quit")
   assert_eq(vim.api.nvim_get_current_buf(), buf)
   assert_eq(vim.api.nvim_buf_get_lines(buf, 0, -1, false)[3], "| Pen | 100 |")
 
   -- Reopen, edit via keymaps (move to B2, press + for decimal, press ZZ to write & quit)
   vim.cmd("MasuOpen")
-  vim.api.nvim_feedkeys("jl+ZZ", "x", false)
+  vim.api.nvim_feedkeys("jl>wZZ", "x", false)
   assert_eq(vim.api.nvim_get_current_buf(), buf)
   local updated = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
   assert_true(updated[3]:find("100.0", 1, true) ~= nil, "ZZ should write formatted value")
@@ -579,7 +562,7 @@ test("close_on_save option, repeated saves updating end_line, and 27-column AA r
   assert_true(vim.api.nvim_win_is_valid(sess.win), "window stays open when close_on_save=false")
 
   -- Delete added row and save again; 'after' line must remain intact
-  sess:delete_row()
+  sess:delete_range({ rows = true, r1 = 3, r2 = 3, c1 = 1, c2 = sess.state.ncols }, '"')
   sess:save()
   sess:close()
 
@@ -588,12 +571,13 @@ test("close_on_save option, repeated saves updating end_line, and 27-column AA r
   assert_eq(lines[#lines], "after")
   assert_eq(#lines, 5)
 
-  -- close_on_save = true closes on `w`
+  -- close_on_save = true closes on :w
   masu.setup({ window = "float", close_on_save = true })
   vim.api.nvim_win_set_cursor(0, { 3, 0 })
   vim.cmd("MasuOpen")
-  vim.api.nvim_feedkeys("w", "x", false)
-  assert_eq(vim.api.nvim_get_current_buf(), buf, "w should close when close_on_save=true")
+  vim.cmd("write")
+  vim.wait(50, function() return vim.api.nvim_get_current_buf() == buf end)
+  assert_eq(vim.api.nvim_get_current_buf(), buf, ":w should close when close_on_save=true")
   masu.setup({ window = "float", close_on_save = false })
   cleanup_buf(buf)
 
@@ -775,13 +759,13 @@ test("Format disambiguation (TSV vs CSV vs Space) and explicit :MasuOpen <format
   local float_win = vim.api.nvim_get_current_win()
   local cfg = vim.api.nvim_win_get_config(float_win)
   assert_true(vim.inspect(cfg.title):find("csv", 1, true) ~= nil, "float title shows csv")
-  vim.api.nvim_feedkeys("q", "x", false)
+  vim.cmd("quit")
 
   cleanup_buf(mix_buf)
   cleanup_buf(single_buf)
 end)
 
-test("Output format conversion: CSV inside Markdown -> Markdown table (W, gf, :MasuOpen to=markdown)", function()
+test("Output format conversion: CSV inside Markdown -> Markdown table (:MasuFormat, :MasuOpen to=markdown)", function()
   local buf = make_buf({
     "# 売上メモ",
     "",
@@ -800,23 +784,24 @@ test("Output format conversion: CSV inside Markdown -> Markdown table (W, gf, :M
 
   -- Add SUM row & format comma on C2:C4
   sess:jump(2, 3)
-  sess:toggle_selection("cell")
-  sess:jump(3, 3)
-  sess:auto_sum() -- appends row 4 with =SUM(C2:C3) = 2000
+  state_mod.insert_row(sess.state, 4)
+  sess:jump(4, 3)
+  sess:set_active_cell_value("=SUM(C2:C3)") -- 2000
   sess:jump(4, 1)
   sess:set_active_cell_value("合計")
   sess:jump(2, 3)
-  sess:toggle_selection("col_data")
+  sess:toggle_selection("col_all")
   sess:toggle_comma()
 
-  -- Simulate `W` picker: verify "markdown" is offered first when src_buf is markdown!
+  -- Simulate the :MasuFormat picker: verify "markdown" is offered first when src_buf is markdown!
   local orig_select = vim.ui.select
   local captured_choices = nil
   vim.ui.select = function(items, _opts, on_choice)
     captured_choices = items
     on_choice(items[1]) -- pick #1 ("markdown")
   end
-  sess:choose_output_format(true)
+  sess:choose_output_format()
+  sess:save()
   vim.ui.select = orig_select
 
   assert_eq(captured_choices[1], "markdown", "markdown should be first choice inside markdown buffer")
@@ -875,6 +860,826 @@ test("Output format conversion: CSV inside Markdown -> Markdown table (W, gf, :M
   assert_true(after_cmd[4]:match("^| %-%-+ |") ~= nil, "separator emitted")
 
   cleanup_buf(buf)
+end)
+
+--------------------------------------------------------------------------------
+-- Interactive behaviour: real keystrokes in an embedded Neovim
+--------------------------------------------------------------------------------
+
+--- Run `fn(keys, lua)` against a child Neovim showing `lines` in spreadsheet mode.
+local function with_child(lines, setup, fn)
+  local chan = vim.fn.jobstart(
+    { vim.v.progpath, "--embed", "--headless", "-u", "NONE", "-i", "NONE", "--cmd", "set rtp+=. noswapfile" },
+    { rpc = true }
+  )
+  local function lua(code, ...)
+    return vim.rpcrequest(chan, "nvim_exec_lua", code, { ... })
+  end
+  local function keys(...)
+    for _, k in ipairs({ ... }) do
+      vim.rpcrequest(chan, "nvim_input", k)
+      vim.wait(40)
+    end
+  end
+  local ok, err = pcall(function()
+    lua([[
+      local lines, setup = ...
+      vim.o.lines, vim.o.columns = 40, 120
+      vim.cmd("runtime plugin/masu.lua")
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+      require("masu").setup(setup)
+      S = require("masu").open({})
+      function rows() return require("masu.state").get_rendered_rows(S.state) end
+    ]], lines, setup)
+    fn(keys, lua)
+    assert_eq(lua("return vim.v.errmsg"), "", "child reported an error")
+  end)
+  vim.fn.jobstop(chan)
+  if not ok then
+    error(err, 0)
+  end
+end
+
+-- Confirm a cell edit without moving (<CR> also goes to the cell below)
+local OK = "<Esc>:wq<CR>"
+local SHEET = { "name\tprice\tqty\ttotal", "a\t10\t2\t", "b\t20\t3\t", "c\t30\t4\t" }
+
+test("Copy / paste: yy + p inserts a row, V + p overwrites, ddp moves, formulas are translated", function()
+  with_child(SHEET, vim.empty_dict(), function(keys, lua)
+    keys("j", "yy", "p")
+    assert_eq(lua("return { rows()[2], rows()[3], rows()[4][1], S.state.nrows, S.state.cursor.r }"),
+      { { "a", "10", "2", "" }, { "a", "10", "2", "" }, "b", 5, 3 }, "yy p adds the row below")
+    keys("u")
+    assert_eq(lua("return S.state.nrows"), 4)
+    keys("gg", "j", "yy", "j", "V", "p")
+    assert_eq(lua("return rows()[3]"), { "a", "10", "2", "" }, "V p overwrites the selected row")
+    assert_eq(lua("return S.state.nrows"), 4)
+    assert_eq(lua("return vim.fn.getreg('\"')"), "a\t10\t2\t\n", "register receives TSV")
+    keys("gp")
+    assert_eq(lua("return S.state.nrows"), 5, "gp inserts a row")
+    keys("u", "u")
+    assert_eq(lua("return rows()[3]"), { "b", "20", "3", "" })
+    keys("dd", "p")
+    assert_eq(lua("return { rows()[3][1], rows()[4][1], S.state.nrows }"), { "c", "b", 4 }, "ddp moves the row")
+    keys("u", "u")
+
+    -- Formula copied down a selection becomes relative
+    lua("S:jump(2, 4); S:set_active_cell_value('=B2*C2')")
+    keys("yw", "j", "v", "j", "p")
+    assert_eq(lua("return { S.state.cells[3][4].formula, S.state.cells[4][4].formula }"), { "=B3*C3", "=B4*C4" })
+    assert_eq(lua("return { rows()[3][4], rows()[4][4] }"), { "60", "120" })
+
+    -- Text from elsewhere (e.g. Excel) grows the table
+    lua("vim.fn.setreg('\"', 'x\\ty\\r\\n1\\t2\\r\\n')")
+    keys("G", "$", "p")
+    assert_eq(lua("return { S.state.nrows, S.state.ncols, rows()[5][5] }"), { 5, 5, "2" })
+  end)
+end)
+
+test("Undo / redo restore contents and the modified flag, and new edits drop redo", function()
+  with_child(SHEET, vim.empty_dict(), function(keys, lua)
+    keys("j", "l", "x")
+    assert_eq(lua("return { rows()[2][2], S.state.modified }"), { "", true })
+    keys("G", "O")
+    assert_eq(lua("return S.state.nrows"), 5)
+    keys("2u")
+    assert_eq(lua("return { S.state.nrows, rows()[2][2], S.state.modified }"), { 4, "10", false })
+    keys("<C-r>")
+    assert_eq(lua("return { rows()[2][2], S.state.modified }"), { "", true })
+    keys(":w<CR>", "u")
+    assert_eq(lua("return S.state.modified"), true, "undoing past a save is a modification")
+    keys("x", "<C-r>")
+    assert_eq(lua("return { #S.redo_stack, S.state.nrows }"), { 0, 4 })
+  end)
+end)
+
+test("Cell editor: function and range completion, auto-closed parens, Tab moves right", function()
+  with_child(SHEET, vim.empty_dict(), function(keys, lua)
+    local before = lua("return vim.o.completeopt")
+    keys("G", "l", "o", "i", "=")
+    assert_eq(lua("return vim.fn.pumvisible()"), 1, "popup opens right after =")
+    keys("s", "u")
+    assert_eq(lua("return vim.tbl_map(function(i) return i.word end, vim.fn.complete_info({'items'}).items)"), { "SUM(" })
+    keys("<Tab>")
+    assert_eq(lua("return vim.api.nvim_get_current_line()"), "=SUM(")
+    assert_eq(lua("return vim.fn.complete_info({'items'}).items[1].word"), "B2:B4", "range above is offered")
+    keys("<CR>", OK)
+    assert_eq(lua("return S.state.cells[5][2].formula"), "=SUM(B2:B4)")
+    assert_eq(lua("return rows()[5][2]"), "60")
+    assert_eq(lua("return { vim.fn.mode(), vim.bo.filetype, vim.o.completeopt }"), { "n", "masu", before })
+
+    keys("i", "9", "<Esc>", ":q<CR>")
+    assert_eq(lua("return { rows()[5][2], vim.bo.filetype }"), { "60", "masu" },  "<Esc> :q cancels")
+    keys("cw", "7", "<Tab>", "<Esc>", ":q<CR>")
+    assert_eq(lua("return { rows()[5][2], S.state.cursor.c }"), { "7", 3 })
+    keys("g?")
+    assert_eq(lua("return vim.bo.filetype"), "")
+    keys("q")
+    assert_eq(lua("return vim.bo.filetype"), "masu", "help closes back to the sheet")
+  end)
+end)
+
+test("Longer global mappings and which-key triggers do not swallow y / p", function()
+  with_child(SHEET, vim.empty_dict(), function(keys, lua)
+    lua([[
+      S:close()
+      package.loaded["which-key.config"] = { disable = { ft = {}, bt = {} } }
+      vim.keymap.set("n", "yp", function() GLOBAL_HIT = true end)
+      S = require("masu").open({})
+    ]])
+    assert_eq(lua("return package.loaded['which-key.config'].disable.ft"), { "masu" })
+    keys("j", "y", "y", "p")
+    assert_eq(lua("return { S.state.nrows, GLOBAL_HIT == nil }"), { 5, true })
+  end)
+end)
+
+test("Copy / paste works with a write-only OSC 52 clipboard and unnamedplus", function()
+  with_child(SHEET, vim.empty_dict(), function(keys, lua)
+    lua([[
+      local function copy() end
+      local function paste() return { vim.fn.split(vim.fn.getreg('"'), "\n"), vim.fn.getregtype('"') } end
+      vim.g.clipboard = { name = "osc52", copy = { ["+"] = copy, ["*"] = copy }, paste = { ["+"] = paste, ["*"] = paste } }
+      vim.o.clipboard = "unnamedplus"
+      vim.fn.setreg('"', "stale")
+      S:jump(2, 4)
+      S:set_active_cell_value("=B2*C2")
+    ]])
+    keys("yy", "p")
+    assert_eq(lua("return { rows()[3], S.state.cells[3][4].formula, S.state.nrows }"), { { "a", "10", "2", "20" }, "=B3*C3", 5 })
+    keys("h", "yl", "j", "p")
+    assert_eq(lua("return rows()[4][3]"), "2")
+  end)
+end)
+
+test("Absolute references: evaluation, copy, row shifts, and F4", function()
+  local tr = state_mod.translate_formula
+  assert_eq(tr("=B2*$E$1+$B2+B$2", 1, 1), "=C3*$E$1+$B3+C$2")
+  assert_eq(tr("=SUM($B$2:B2)", 2, 0), "=SUM($B$2:B4)")
+  assert_eq(tr("=A$1", 0, -1), "=#REF!")
+  -- Inserting / deleting rows moves absolute references too, as in Excel
+  assert_eq(state_mod.shift_formula_rows("=$B$3+SUM(B$2:$B$4)", 3, 1), "=$B$4+SUM(B$2:$B$5)")
+  assert_eq(state_mod.shift_formula_rows("=$B$3", 1, -1), "=$B$2")
+  assert_eq({ engine.transpile_formula("=$b$2+SUM(B$2:$C3)") }, { "__cell(2,2) + SUM ( __range(2,2,3,3) )" })
+  for _, bad in ipairs({ "=$", "=A$B$2", "=B$2$3", "=$5", "=B2$" }) do
+    assert_eq(select(2, engine.transpile_formula(bad)), "#ERR", bad)
+  end
+
+  local cycle = require("masu.editor").cycle_absolute
+  local text, seen = "=A1+B2", {}
+  for i = 1, 4 do
+    text = cycle(text, #text)
+    seen[i] = text
+  end
+  assert_eq(seen, { "=A1+$B$2", "=A1+B$2", "=A1+$B2", "=A1+B2" })
+  assert_eq({ cycle("=SUM(B2:B4)", 10) }, { "=SUM($B$2:$B$4)", 14 })
+  assert_eq({ cycle("=SUM(", 5) }, { "=SUM(", 5 })
+
+  with_child(SHEET, vim.empty_dict(), function(keys, lua)
+    keys("j", "$", "i", "=B2*C2", "<F4>", OK)
+    assert_eq(lua("return { S.state.cells[2][4].formula, rows()[2][4] }"), { "=B2*$C$2", "20" })
+    keys("yw", "j", "v", "j", "p")
+    assert_eq(lua("return { S.state.cells[4][4].formula, rows()[3][4], rows()[4][4] }"), { "=B4*$C$2", "40", "60" })
+  end)
+end)
+
+test("Cell editor is modal: <Esc>, operators, :w, :wq, :q, ZZ", function()
+  with_child(SHEET, vim.empty_dict(), function(keys, lua)
+    lua([[vim.o.timeoutlen = 5000; vim.keymap.set("i", "<Esc>[1;5B", "<C-Down>")]])
+    local where = "return { vim.fn.mode(), vim.bo.filetype, rows()[2][1], #vim.api.nvim_list_wins() }"
+    keys("j", "i", " foo bar", "<Esc>")
+    assert_eq(lua(where), { "n", "masu_input", "a", 3 }, "<Esc> stays in the editor")
+    keys("ciw", "baz", "<Esc>", ":q<CR>")
+    assert_eq(lua(where), { "n", "masu", "a", 2 }, ":q discards and closes only the editor")
+
+    keys("i", " foo bar", "<Esc>", "ciw", "baz", "<Esc>", ":w<CR>")
+    assert_eq(lua(where), { "n", "masu_input", "a foo baz", 3 }, ":w applies and keeps editing")
+    keys("x", ":wq<CR>")
+    assert_eq(lua(where), { "n", "masu", "a foo ba", 2 }, ":wq applies and closes only the editor")
+    keys("i", "!", "<Esc>", "ZZ")
+    assert_eq(lua(where), { "n", "masu", "a foo ba!", 2 })
+    keys("i", "?", "<Esc>", OK)
+    assert_eq(lua(where), { "n", "masu", "a foo ba!?", 2 })
+
+    -- `u` never goes past the initial text
+    keys("i", "<Esc>", "u", "yyp")
+    assert_eq(lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"), { "a foo ba!?", "a foo ba!?" })
+    keys(":q<CR>", "u")
+    assert_eq(lua(where), { "n", "masu", "a foo ba!", 2 }, "each edit is one undo step in the sheet")
+  end)
+end)
+
+test("Table position is tracked through edits of the source buffer", function()
+  local old = { "a", "b", "T1", "T2", "T3", "c" }
+  local function map(new)
+    return { ui.map_range(old, new, 3, 5) }
+  end
+  assert_eq(map(old), { 3, 5, true })
+  assert_eq(map({ "x", "a", "b", "T1", "T2", "T3", "c" }), { 4, 6, true }, "insert at top")
+  assert_eq(map({ "a", "b", "x", "T1", "T2", "T3", "y", "c" }), { 4, 6, true }, "insert right before / after")
+  assert_eq(map({ "b", "T1", "T2", "T3", "c" }), { 2, 4, true }, "delete above")
+  assert_eq(map({ "a", "B!", "T1", "T2", "T3" }), { 3, 5, true }, "change above, delete below")
+  assert_eq(map({ "a", "b", "T1", "T2 new", "T3", "c" }), { 3, 5, false })
+  assert_eq(map({ "a", "b", "T1", "T2", "x", "T3", "c" }), { 3, 6, false }, "row added")
+  assert_eq(map({ "a", "b", "T1", "T3", "c" }), { 3, 4, false }, "row removed")
+  assert_eq(map({ "a", "b", "c" }), { 3, 2, false }, "table removed")
+end)
+
+test("Saving: :w writes the file, :q protects changes, :wq closes", function()
+  local path = vim.fn.tempname() .. ".md"
+  vim.fn.writefile({ "intro", "", "| K | V |", "| --- | ---: |", "| x | 10 |", "", "outro" }, path)
+  local function disk()
+    return vim.fn.readfile(path)
+  end
+  with_child({ "x" }, vim.empty_dict(), function(keys, lua)
+    lua([[
+      S:close()
+      vim.cmd("edit! " .. ...)
+      SRC = vim.api.nvim_get_current_buf()
+      vim.api.nvim_win_set_cursor(0, { 3, 0 })
+      S = require("masu").open({})
+    ]], path)
+    local state = "return { vim.bo.filetype == 'masu', vim.bo.modified, S.state.modified }"
+    lua("S:jump(2, 2); S:set_active_cell_value('20')")
+    assert_eq(lua(state), { true, true, true })
+    assert_eq(lua("return { pcall(vim.cmd, 'quit') }")[1], false, ":q refuses with unsaved changes")
+    assert_eq(lua(state), { true, true, true })
+    assert_eq(disk()[5], "| x | 10 |")
+
+    keys(":w<CR>")
+    assert_eq(lua(state), { true, false, false })
+    assert_true(disk()[5]:find("20", 1, true) ~= nil, ":w reaches the disk")
+
+    -- Lines inserted above while the sheet is open
+    lua("vim.api.nvim_buf_set_lines(SRC, 0, 0, false, { 'new', 'lines' })")
+    lua("S:set_active_cell_value('30')")
+    keys(":w<CR>")
+    local d = disk()
+    assert_eq({ d[1], d[3], d[9], #d }, { "new", "intro", "outro", 9 })
+    assert_true(d[7]:find("30", 1, true) ~= nil)
+
+    -- Format-on-save that rewrites the table and the text above it
+    lua([[FMT = vim.api.nvim_create_autocmd("BufWritePre", { buffer = SRC, callback = function()
+      local l = vim.api.nvim_buf_get_lines(SRC, 0, -1, false)
+      for i, x in ipairs(l) do l[i] = x:gsub("%s+|", " |") end
+      for i = 5, 7 do vim.api.nvim_buf_set_lines(SRC, i - 1, i, false, { l[i] }) end
+      vim.api.nvim_buf_set_lines(SRC, 0, 0, false, { "fmt" })
+    end })]])
+    for _, v in ipairs({ "41", "42" }) do
+      lua("S:set_active_cell_value(...)", v)
+      keys(":w<CR>")
+    end
+    d = disk()
+    assert_eq({ #d, d[#d] }, { 11, "outro" }, "table is replaced, not duplicated")
+    assert_eq(#vim.tbl_filter(function(x) return x:find("^| x ") end, d), 1)
+    assert_true(d[9]:find("42", 1, true) ~= nil)
+    lua("vim.api.nvim_del_autocmd(FMT)")
+
+    -- The table itself was edited elsewhere: ask before overwriting
+    lua("vim.fn.confirm = function() ASKED = (ASKED or 0) + 1; return ANSWER end; ANSWER = 2")
+    lua("vim.api.nvim_buf_set_lines(SRC, 8, 9, false, { '| x | 77 |' }); S:set_active_cell_value('50')")
+    keys(":w<CR>")
+    assert_eq(lua("return vim.api.nvim_buf_get_lines(SRC, 8, 9, false)"), { "| x | 77 |" })
+    lua("ANSWER = 1")
+    keys(":w<CR>")
+    assert_eq(lua("return ASKED"), 2)
+    assert_eq({ disk()[6], #disk() }, { "", 11 })
+    assert_true(disk()[9]:find("50", 1, true) ~= nil)
+
+    -- :q! discards
+    lua("S:set_active_cell_value('60')")
+    keys(":q!<CR>")
+    assert_eq(lua("return vim.api.nvim_get_current_buf() == SRC"), true)
+    assert_true(disk()[9]:find("50", 1, true) ~= nil)
+
+    lua("vim.api.nvim_win_set_cursor(0, { 9, 0 }); S = require('masu').open({}); S:jump(2, 2); S:set_active_cell_value('99')")
+    keys(":wq<CR>")
+    assert_eq(lua("return { vim.api.nvim_get_current_buf() == SRC, #vim.api.nvim_list_wins() }"), { true, 1 })
+    assert_true(disk()[9]:find("99", 1, true) ~= nil, ":wq saves and closes")
+
+    -- A failed write keeps the sheet open and modified
+    lua([[S = require('masu').open({}); S:set_active_cell_value('1')
+      vim.notify = function(m) NOTE = m end
+      vim.bo[SRC].readonly = true]])
+    keys("ZZ")
+    assert_eq(lua(state), { true, true, true })
+    assert_true(lua("return NOTE"):find("could not write", 1, true) ~= nil)
+    lua("vim.v.errmsg = ''")
+  end)
+  vim.fn.delete(path)
+end)
+
+test("Vim-style keys: counts, w / b, native motions, user mappings stay reachable", function()
+  with_child(SHEET, vim.empty_dict(), function(keys, lua)
+    local cur = "return { S.state.cursor.r, S.state.cursor.c }"
+    keys("2j", "2l")
+    assert_eq(lua(cur), { 3, 3 })
+    keys("w", "w")
+    assert_eq(lua(cur), { 4, 1 }, "w continues on the next row")
+    keys("b")
+    assert_eq(lua(cur), { 3, 4 })
+    keys("2G", "0")
+    assert_eq(lua(cur), { 2, 1 })
+    keys("/30<CR>")
+    assert_eq(lua(cur), { 4, 2 }, "search activates the matching cell")
+    keys("ggVG")
+    assert_eq(lua("return { require('masu.state').get_selection_bounds(S.state) }"), { 1, 1, 4, 4 })
+    keys("<Esc>", "2G", "2yy", "G", "p")
+    assert_eq(lua("return { S.state.nrows, rows()[5][1], rows()[6][1] }"), { 6, "a", "b" })
+    keys("2dd")
+    assert_eq(lua("return S.state.nrows"), 4)
+    keys("2G", "0", "l", ">w", ">w")
+    assert_eq(lua("return rows()[2][2]"), "10.00")
+
+    for _, lhs in ipairs({ "s", "r", "q", "f", "t", ",", "-", "=", "%", "+", "?", "<C-S>" }) do
+      assert_eq(lua("return vim.fn.maparg(..., 'n', false, true).buffer or 0", lhs), 0, lhs .. " is left alone")
+    end
+    lua("vim.keymap.set('n', 'sk', '<C-w>k')")
+    keys("sk")
+    assert_eq(lua("return vim.api.nvim_get_current_win() ~= S.win"), true, "user's sk works")
+    keys("<C-w>j", ":MasuFormat csv<CR>")
+    assert_eq(lua("return { S.state.output_format, vim.bo.modified }"), { "csv", true })
+  end)
+end)
+
+test("Operators: {y,d,c}{motion}, counts, registers, native motions, aliases, dot repeat", function()
+  local sheet = { "a\tb\tc\td", "1\t2\t3\t4", "5\t6\t7\t8", "9\t10\t11\t12" }
+  --- Type keys at B2 on a fresh sheet; returns "row/row" contents, register and cursor
+  local function at_b2(keyseq, check)
+    with_child(sheet, vim.empty_dict(), function(keys, lua)
+      lua("S:jump(2, 2)")
+      for _, k in ipairs(keyseq) do
+        keys(k)
+      end
+      local got = lua([[return {
+        table.concat(vim.tbl_map(function(r) return table.concat(r, ",") end, rows()), "/"),
+        vim.fn.getreg('"'), S.state.cursor.r .. "," .. S.state.cursor.c, #S.undo_stack }]])
+      assert_eq(got, check, table.concat(keyseq))
+      assert_eq(lua("return vim.fn.mode(1)"), "n", table.concat(keyseq))
+    end)
+  end
+  local same = "a,b,c,d/1,2,3,4/5,6,7,8/9,10,11,12"
+
+  at_b2({ "yw" }, { same, "2", "2,2", 0 })
+  at_b2({ "yiw" }, { same, "2", "2,2", 0 })
+  at_b2({ "2yw" }, { same, "2\t3", "2,2", 0 })
+  at_b2({ "y9w" }, { same, "2\t3\t4", "2,2", 0 })
+  at_b2({ "y$" }, { same, "2\t3\t4", "2,2", 0 })
+  at_b2({ "Y" }, { same, "2\t3\t4", "2,2", 0 })
+  at_b2({ "yb" }, { same, "1", "2,1", 0 })
+  at_b2({ "yj" }, { same, "1\t2\t3\t4\n5\t6\t7\t8\n", "2,2", 0 })
+  at_b2({ "ygg" }, { same, "a\tb\tc\td\n1\t2\t3\t4\n", "1,2", 0 })
+  at_b2({ "y/4<CR>" }, { same, "2\t3", "2,2", 0 })
+
+  at_b2({ "dw" }, { "a,b,c,d/1,,3,4/5,6,7,8/9,10,11,12", "2", "2,2", 1 })
+  at_b2({ "x" }, { "a,b,c,d/1,,3,4/5,6,7,8/9,10,11,12", "2", "2,2", 1 })
+  at_b2({ "d0" }, { "a,b,c,d/,2,3,4/5,6,7,8/9,10,11,12", "1", "2,1", 1 })
+  at_b2({ "D" }, { "a,b,c,d/1,,,/5,6,7,8/9,10,11,12", "2\t3\t4", "2,2", 1 })
+  at_b2({ "dj" }, { "a,b,c,d/9,10,11,12", "1\t2\t3\t4\n5\t6\t7\t8\n", "2,2", 1 })
+  at_b2({ "dG" }, { "a,b,c,d", "1\t2\t3\t4\n5\t6\t7\t8\n9\t10\t11\t12\n", "1,2", 1 })
+  at_b2({ "vjd" }, { "a,b,c,d/1,,3,4/5,,7,8/9,10,11,12", "2\n6\n", "2,2", 1 })
+  at_b2({ "Vd" }, { "a,b,c,d/5,6,7,8/9,10,11,12", "1\t2\t3\t4\n", "2,2", 1 })
+  -- No-ops: cancelled, impossible, or mismatched motions
+  local noop = { same, "", "2,2", 0 }
+  at_b2({ "d", "<Esc>" }, noop)
+  at_b2({ "dy" }, noop)
+
+  at_b2({ "cw", "X", OK }, { "a,b,c,d/1,X,3,4/5,6,7,8/9,10,11,12", "2", "2,2", 1 })
+  at_b2({ "C", "X", OK }, { "a,b,c,d/1,X,,/5,6,7,8/9,10,11,12", "2\t3\t4", "2,2", 1 })
+  at_b2({ "cc", "X", OK }, { "a,b,c,d/X,,,/5,6,7,8/9,10,11,12", "1\t2\t3\t4\n", "2,1", 1 })
+  at_b2({ "cc", "X", "<Esc>", ":q<CR>" }, { same, "1\t2\t3\t4\n", "2,1", 0 })
+
+  at_b2({ "dw", "j", "." }, { "a,b,c,d/1,,3,4/5,,7,8/9,10,11,12", "6", "3,2", 2 })
+  at_b2({ "dd", "." }, { "a,b,c,d/9,10,11,12", "5\t6\t7\t8\n", "2,2", 2 })
+  at_b2({ "cw", "=A2+1", OK, "j", "." }, { "a,b,c,d/1,2,3,4/5,6,7,8/9,10,11,12", "6", "3,2", 2 })
+  at_b2({ "i", "0", OK, "j", "." }, { "a,b,c,d/1,20,3,4/5,20,7,8/9,10,11,12", "", "3,2", 2 })
+  at_b2({ "yy", "2p" }, { "a,b,c,d/1,2,3,4/1,2,3,4/1,2,3,4/5,6,7,8/9,10,11,12", "1\t2\t3\t4\n", "3,2", 1 })
+
+  -- p goes right from the cursor, P goes left and ends at the cursor
+  at_b2({ "yw", "j", "P" }, { "a,b,c,d/1,2,3,4/5,2,7,8/9,10,11,12", "2", "3,2", 1 })
+  at_b2({ "2yw", "j", "p" }, { "a,b,c,d/1,2,3,4/5,2,3,8/9,10,11,12", "2\t3", "3,2", 1 })
+  at_b2({ "2yw", "j$", "P" }, { "a,b,c,d/1,2,3,4/5,6,2,3/9,10,11,12", "2\t3", "3,4", 1 })
+  at_b2({ "2yw", "j$", "P", "j", "." }, { "a,b,c,d/1,2,3,4/5,6,2,3/9,10,2,3", "2\t3", "4,4", 2 })
+  at_b2({ "2yw", "j0", "P" }, { same, "2\t3", "3,1", 0 })
+  at_b2({ "vjly", "$", "P" }, { "a,b,c,d/1,2,2,3/5,6,6,7/9,10,11,12", "2\t3\n6\t7\n", "2,4", 1 })
+  at_b2({ "yy", "P" }, { "a,b,c,d/1,2,3,4/1,2,3,4/5,6,7,8/9,10,11,12", "1\t2\t3\t4\n", "2,2", 1 })
+
+  -- gp / gP shift the row instead
+  at_b2({ "gdw", "gP" }, { same, "2", "2,2", 2 })
+  at_b2({ "gdw", "gp" }, { "a,b,c,d/1,3,2,4/5,6,7,8/9,10,11,12", "2", "2,3", 2 })
+  at_b2({ "gd$", "gP" }, { "a,b,c,d/1,2,3,4/5,6,7,8/9,10,11,12", "2\t3\t4", "2,4", 2 })
+  at_b2({ "yw", "gp" }, { "a,b,c,d,/1,2,2,3,4/5,6,7,8,/9,10,11,12,", "2", "2,3", 1 })
+  at_b2({ "2yw", "j", "gP" }, { "a,b,c,d,,/1,2,3,4,,/5,2,3,6,7,8/9,10,11,12,,", "2\t3", "3,3", 1 })
+  at_b2({ "yw", "2gp" }, { "a,b,c,d,,/1,2,2,2,3,4/5,6,7,8,,/9,10,11,12,,", "2", "2,4", 1 })
+  at_b2({ "vjy", "j", "j", "gP" }, {
+    "a,b,c,d,/1,2,3,4,/5,6,7,8,/9,2,10,11,12/,6,,,", "2\n6\n", "4,2", 1 }, "block past the last row")
+  at_b2({ "yy", "gP" }, { "a,b,c,d/1,2,3,4/1,2,3,4/5,6,7,8/9,10,11,12", "1\t2\t3\t4\n", "2,2", 1 })
+  at_b2({ "gVgd", "gp" }, { "a,c,b,d/1,3,2,4/5,7,6,8/9,11,10,12", "b\n2\n6\n10\n", "1,3", 2 })
+
+  with_child(sheet, vim.empty_dict(), function(keys, lua)
+    keys("jl", '"ayw', "j", "yw", "j", '"ap')
+    assert_eq(lua("return { rows()[4][2], vim.fn.getreg('a') }"), { "2", "2" }, "named registers")
+  end)
+end)
+
+test("W / B / E / iW / aW work on runs of non-empty cells", function()
+  local ops = require("masu.operators")
+  local buf = make_buf({ "a\tb\t\t\tc\td\t", "\te\tf\t\t\tg\th" })
+  local sess = masu.open({ bufnr = buf, cursor_line = 1 })
+  local st = sess.state
+  local motions, objects = {}, {}
+  for _, m in ipairs(ops.MOTIONS) do
+    for _, k in ipairs(m.keys) do motions[k] = m end
+  end
+  for _, o in ipairs(ops.OBJECTS) do
+    for _, k in ipairs(o.keys) do objects[k] = o end
+  end
+  local function walk(key, r, c, n)
+    local path = {}
+    sess:jump(r, c)
+    for _ = 1, 5 do
+      local tr, tc = motions[key].to(st, n or 1, n ~= nil)
+      sess:jump(tr, tc)
+      path[#path + 1] = parser.cell_ref(st.cursor.r, st.cursor.c)
+    end
+    return table.concat(path, " ")
+  end
+  assert_eq(walk("W", 1, 1), "E1 B2 F2 G2 G2")
+  assert_eq(walk("E", 1, 1), "B1 F1 C2 G2 G2")
+  assert_eq(walk("B", 2, 7), "F2 B2 E1 A1 A1")
+  assert_eq(walk("W", 1, 1, 2), "B2 G2 G2 G2 G2")
+
+  local function range(key, r, c, op, n)
+    sess:jump(r, c)
+    local got
+    if objects[key] then
+      got = objects[key].range(st, n or 1)
+    else
+      local tr, tc = motions[key].to(st, n or 1, n ~= nil)
+      got = motions[key].range(st, n or 1, tr, tc, op or "d")
+    end
+    return got and parser.cell_ref(got.r1, got.c1) .. ":" .. parser.cell_ref(got.r2, got.c2)
+  end
+  assert_eq(range("W", 1, 1), "A1:D1", "dW includes the gap")
+  assert_eq(range("W", 1, 1, "c"), "A1:B1", "cW does not")
+  assert_eq(range("W", 1, 2, "c"), "B1:B1", "cW on the last cell of a run")
+  assert_eq(range("W", 1, 3, "c"), "C1:D1", "cW on a gap")
+  assert_eq(range("W", 1, 1, "c", 2), "A1:F1")
+  assert_eq(range("W", 1, 5), "E1:G1", "dW stays in the row")
+  assert_eq(range("E", 1, 1), "A1:B1")
+  assert_eq(range("E", 1, 2), "B1:F1")
+  assert_eq(range("B", 1, 6), "E1:E1")
+  assert_eq(range("B", 1, 5), "A1:D1")
+  assert_eq(range("B", 2, 2), "A2:A2", "dB stays in the row")
+  assert_eq(range("B", 2, 1), nil)
+  assert_eq(range("iW", 1, 2), "A1:B1")
+  assert_eq(range("iW", 1, 3), "C1:D1")
+  assert_eq(range("aW", 1, 2), "A1:D1")
+  assert_eq(range("aW", 1, 3), "C1:F1")
+  assert_eq(range("aW", 2, 7), "D2:G2", "no gap after: takes the one before")
+  sess:close()
+  cleanup_buf(buf)
+
+  with_child({ "a\tb\t\tc" , "1\t2\t3\t4" }, vim.empty_dict(), function(keys, lua)
+    keys("W")
+    assert_eq(lua("return S.state.cursor.c"), 4)
+    keys("0", "ciW", "X", OK)
+    assert_eq(lua("return rows()[1]"), { "X", "", "", "c" })
+    keys("yW", "j", "diW")
+    assert_eq(lua("return { vim.fn.getreg('\"'), table.concat(rows()[2]) }"), { "1\t2\t3\t4", "" })
+  end)
+end)
+
+test("<CR> confirms and goes to the cell below", function()
+  with_child({ "a\tb", "1\t2", "3\t4" }, vim.empty_dict(), function(keys, lua)
+    local state = "return { vim.fn.mode(), vim.bo.filetype, S.state.cursor.r, S.state.cursor.c }"
+    keys("l", "i", "x", "<CR>")
+    assert_eq(lua(state), { "n", "masu", 2, 2 })
+    keys("cw", "=A2*10", "<CR>", ".")
+    assert_eq(lua("return rows()"), { { "a", "bx" }, { "1", "10" }, { "3", "30" } })
+    assert_eq(lua(state), { "n", "masu", 3, 2 })
+    keys("i", "<CR>")
+    assert_eq(lua(state), { "n", "masu", 3, 2 }, "stays on the last row")
+    keys("gg", "i", "<Esc>", "<CR>")
+    assert_eq(lua(state), { "n", "masu", 2, 2 }, "also from normal mode, and without a change")
+    keys("gg", "ga", "new", "<CR>")
+    assert_eq(lua(state), { "n", "masu", 2, 3 })
+    assert_eq(lua("return rows()[1]"), { "a", "bx", "new" })
+  end)
+end)
+
+test("Line breaks in cells: shown as lines, stored as \\\\n", function()
+  with_child({ "a\tb\tc", "1\t2\tone\\ntwo" }, vim.empty_dict(), function(keys, lua)
+    local grid = function() return lua("return vim.api.nvim_buf_get_lines(S.buf, 3, -1, false)") end
+    assert_eq(grid(), {
+      "│  1 │ a   │ b   │ c   │",
+      "│  2 │   1 │   2 │ one │",
+      "│    │     │     │ two │",
+      "└────┴─────┴─────┴─────┘",
+    })
+    keys("i", "x", "<C-CR>", "日本", "<S-CR>", "z", "<C-j>", "w")
+    assert_eq(lua("return { vim.api.nvim_buf_get_lines(0, 0, -1, false), vim.api.nvim_win_get_height(0), vim.fn.line('w0') }"),
+      { { "ax", "日本", "z", "w" }, 4, 1 }, "the editor grows")
+    keys(OK)
+    assert_eq(lua("return rows()[1][1]"), "ax\\n日本\\nz\\nw")
+    assert_eq(grid()[2], "│    │ 日本 │     │     │")
+
+    -- Motions treat a multi-line row as one row; native motions find the right cell
+    keys("j")
+    assert_eq(lua("return { S.state.cursor.r, S.state.cursor.c }"), { 2, 1 })
+    keys("/two<CR>")
+    assert_eq(lua("return { S.state.cursor.r, S.state.cursor.c }"), { 2, 3 })
+    keys("i")
+    assert_eq(lua("return { vim.api.nvim_buf_get_lines(0, 0, -1, false), vim.fn.line('.') }"), { { "one", "two" }, 2 })
+    keys("<Esc>", "o", "three", "<Esc>", ":wq<CR>")
+    assert_eq(lua("return rows()[2][3]"), "one\\ntwo\\nthree")
+    keys("yw", "0", "p", "dd")
+    assert_eq(lua("return S.state.nrows"), 1)
+
+    -- A formula stays on one line, and the popup does not get in the way
+    keys("$", "cw", "=s", "<C-CR>", "<Esc>", "ggcG", "=1+", "<C-j>", "2", OK)
+    assert_eq(lua("return rows()[1][3]"), "3")
+    keys(":w<CR>")
+    assert_eq(lua("return vim.api.nvim_buf_get_lines(S.state.src_buf, 0, -1, false)"), { "ax\\n日本\\nz\\nw\tb\t3" })
+  end)
+
+  -- Markdown round trip
+  local buf = make_buf({ "| a | b |", "| --- | --- |", "| x\\ny \\| z | 1 |" })
+  local sess = masu.open({ bufnr = buf, cursor_line = 1 })
+  assert_eq(sess.state.cells[2][1].raw, "x\\ny | z")
+  sess:save()
+  sess:close()
+  sess = masu.open({ bufnr = buf, cursor_line = 1 })
+  assert_eq(sess.state.cells[2][1].raw, "x\\ny | z")
+  sess:close()
+  cleanup_buf(buf)
+end)
+
+test("<Tab> / <S-Tab> in the cell editor continue with the next / previous cell", function()
+  with_child({ "a\tb\tc", "\t\t" }, vim.empty_dict(), function(keys, lua)
+    local where = "return { vim.fn.mode(), vim.bo.filetype, S.state.cursor.r, S.state.cursor.c, vim.api.nvim_get_current_line() }"
+    local saved = lua("return vim.o.completeopt")
+    keys("$", "i", "1", "<Tab>")
+    assert_eq(lua(where), { "i", "masu_input", 2, 1, "" }, "continues on the next row, still inserting")
+    keys("x", "<Tab>", "y", "<Tab>", "=A", "<C-e>", "1", "<S-Tab>")
+    assert_eq(lua(where), { "i", "masu_input", 2, 2, "y" }, "back to the previous cell")
+    keys("z", OK)
+    assert_eq(lua("return rows()"), { { "a", "b", "c1" }, { "x", "yz", "a" } })
+    assert_eq(lua("return { vim.fn.mode(), vim.bo.filetype, vim.o.completeopt, #vim.api.nvim_list_wins() }"), { "n", "masu", saved, 2 })
+    assert_eq(lua("return #S.undo_stack"), 5, "one undo step per cell")
+
+    keys("gg", "0", "i", "<Esc>", "<Tab>")
+    assert_eq(lua(where), { "n", "masu_input", 1, 2, "b" }, "normal mode is kept, too")
+    keys("<Tab>", "i", "<Esc>", ":q<CR>")
+    assert_eq(lua("return { vim.fn.mode(), vim.bo.filetype, S.state.cursor.c }"), { "n", "masu", 3 })
+    keys("G", "$", "i", "<Tab>")
+    assert_eq(lua("return { vim.fn.mode(), vim.bo.filetype }"), { "n", "masu" }, "stops at the last cell")
+
+    -- Cells inserted with gi / ga
+    keys("gg", "0", "ga", "N", "<Tab>")
+    assert_eq(lua(where), { "i", "masu_input", 1, 3, "b" })
+    keys("<Esc>", ":q<CR>")
+    assert_eq(lua("return rows()[1]"), { "a", "N", "b", "c1" })
+  end)
+end)
+
+test("go / gO insert empty columns, and A keeps an added column when confirmed empty", function()
+  local path = vim.fn.tempname() .. ".md"
+  vim.fn.writefile({ "| a | b |", "| --- | ---: |", "| 1 | 2 |" }, path)
+  with_child({ "x" }, vim.empty_dict(), function(keys, lua)
+    lua([[S:close(); vim.cmd("edit! " .. ...); S = require("masu").open({})]], path)
+    local shape = "return { rows()[1], rows()[2], S.state.alignments, S.state.cursor.c, #S.undo_stack }"
+    keys("$", "go")
+    assert_eq(lua(shape), { { "a", "b", "" }, { "1", "2", "" }, { "default", "right", "default" }, 3, 1 })
+    keys("u", "0", "go")
+    assert_eq(lua(shape), { { "a", "", "b" }, { "1", "", "2" }, { "default", "default", "right" }, 2, 1 })
+    keys("u", "0", "2gO")
+    assert_eq(lua(shape), { { "", "", "a", "b" }, { "", "", "1", "2" }, { "default", "default", "default", "right" }, 1, 1 })
+    keys(".")
+    assert_eq(lua("return S.state.ncols"), 6)
+    keys("2u")
+    lua("S:jump(2, 1); S:set_active_cell_value('=SUM(B1:B2)')")
+    keys("go")
+    assert_eq(lua("return S.state.cells[2][1].formula"), "=SUM(C1:C2)")
+    keys("2u")
+
+    keys("gg", "A", OK)
+    assert_eq(lua("return { rows()[1], #S.undo_stack }"), { { "a", "b", "" }, 1 }, "empty column is kept")
+    keys("A", OK)
+    assert_eq(lua("return { rows()[1], #S.undo_stack }"), { { "a", "b", "" }, 1 }, "the empty cell is used, no more columns")
+    keys(":wq<CR>")
+    lua([[S = require("masu").open({})]])
+    assert_eq(lua("return rows()"), { { "a", "b", "" }, { "1", "2", "" } }, "survives saving and reopening")
+  end)
+  vim.fn.delete(path)
+end)
+
+test("gi / ga insert a shifted cell, gd closes the gap, formulas follow", function()
+  with_child({ "a\tb\tc\t", "1\t2\t3\t4" }, vim.empty_dict(), function(keys, lua)
+    local function row(r) return lua("return rows()[...]", r) end
+    local steps = function() return lua("return #S.undo_stack") end
+    lua("S:jump(2, 4); S:set_active_cell_value('=B1+SUM(A2:C2)+C2')")
+    local n = steps()
+
+    keys("gg", "0", "l", "gi", "X", OK)
+    assert_eq(row(1), { "a", "X", "b", "c" }, "gi uses the empty cell at the end")
+    assert_eq(lua("return S.state.cells[2][4].formula"), "=C1+SUM(A2:C2)+C2", "reference follows the shifted cell")
+    assert_eq(steps(), n + 1)
+    keys("ga", "Y", OK)
+    assert_eq(row(1), { "a", "X", "Y", "b", "c" }, "ga adds a column when the row is full")
+    assert_eq(lua("return S.state.cursor.c"), 3)
+    keys("gi", "Z", "<Esc>", ":q<CR>")
+    assert_eq(row(1), { "a", "X", "Y", "b", "c" }, "cancelling shifts back")
+    assert_eq(steps(), n + 2)
+    keys("u")
+    assert_eq(row(1), { "a", "X", "b", "c" })
+    keys("0", "l", "gi", "Q", OK, ".")
+    assert_eq(row(1), { "a", "Q", "Q", "X", "b", "c" }, "dot repeats gi")
+    keys("2gdw")
+    assert_eq(row(1), { "a", "X", "b", "c", "", "" })
+    assert_eq(lua("return vim.fn.getreg('\"')"), "Q\tQ")
+    keys("gi", OK)
+    assert_eq(row(1), { "a", "", "X", "b", "c", "" }, "confirming an empty value inserts an empty cell")
+    keys("$", "ga", "end", OK)
+    assert_eq(#row(1), 7)
+
+    -- Inside the summed range
+    keys("j", "0", "gi", "5", OK)
+    assert_eq(lua("return S.state.cells[2][5].formula"), "=D1+SUM(B2:D2)+D2")
+    keys("l", "gdw")
+    assert_eq(lua("return S.state.cells[2][4].formula"), "=D1+SUM(B2:C2)+C2")
+    keys("gd$")
+    assert_eq(row(2), { "5", "", "", "", "", "", "" })
+    keys("gdd")
+    assert_eq(lua("return S.state.nrows"), 1)
+  end)
+
+  -- Removing whole columns
+  local buf = make_buf({ "| a | b | c |", "| --- | ---: | :---: |", "| 1 | 2 | 3 |", "| 4 | 5 | 6 |" })
+  local sess = masu.open({ bufnr = buf, cursor_line = 1 })
+  sess:jump(2, 1)
+  sess:set_active_cell_value("=SUM(B2:C3)+B2")
+  sess:jump(1, 2)
+  sess:toggle_selection("col_all")
+  sess:delete_range(require("masu.operators").selection_range(sess.state), '"', true)
+  assert_eq(sess.state.ncols, 2)
+  assert_eq(sess.state.alignments, { "default", "center" })
+  assert_eq(sess.state.cells[2][1].formula, "=SUM(B2:B3)+#REF!")
+  assert_eq(sess.state.cells[2][1].rendered, "#ERR")
+  sess:paste({ shift = true, before = false })
+  assert_eq(sess.state.alignments, { "default", "center", "right" }, "a moved column keeps its alignment")
+  assert_eq(sess.state.cells[3][3].rendered, "5")
+  sess:undo()
+  sess:undo()
+  assert_eq(sess.state.cells[2][1].rendered, "18")
+  assert_eq(sess.state.alignments, { "default", "right", "center" })
+  sess:close()
+  cleanup_buf(buf)
+end)
+
+test("> / < change decimals as operators; <C-a> / <C-x> change numbers", function()
+  local sheet = { "n\tx\ty\tz", "a\t1.25\t2\t3", "b\t4\t5\t6", "c\t7\titem 9\t" }
+  local function check(keyseq, expected, undo_steps)
+    with_child(sheet, vim.empty_dict(), function(keys, lua)
+      lua("S:jump(2, 2)")
+      for _, k in ipairs(keyseq) do
+        keys(k)
+      end
+      local got = lua([[return {
+        table.concat(vim.tbl_map(function(r) return table.concat(r, ",") end, vim.list_slice(rows(), 2)), "/"),
+        #S.undo_stack, S.state.selection_mode }]])
+      assert_eq(got, { expected, undo_steps or 1, "none" }, table.concat(keyseq))
+    end)
+  end
+  check({ ">w" }, "a,1.250,2,3/b,4,5,6/c,7,item 9,")
+  check({ "<lt>w" }, "a,1.3,2,3/b,4,5,6/c,7,item 9,")
+  check({ ">>" }, "a,1.250,2.0,3.0/b,4,5,6/c,7,item 9,")
+  check({ "2>>" }, "a,1.250,2.0,3.0/b,4.0,5.0,6.0/c,7,item 9,")
+  check({ "<lt><lt>", "." }, "a,1,2,3/b,4,5,6/c,7,item 9,", 2)
+  check({ ">$" }, "a,1.250,2.0,3.0/b,4,5,6/c,7,item 9,")
+  check({ "jvl", ">" }, "a,1.25,2,3/b,4.0,5.0,6/c,7,item 9,")
+  check({ "jvl", "2>" }, "a,1.25,2,3/b,4.00,5.00,6/c,7,item 9,")
+  check({ "jvl", ">", "." }, "a,1.25,2,3/b,4.00,5.00,6/c,7,item 9,", 2)
+  check({ "gV", "<lt>" }, "a,1.3,2,3/b,4,5,6/c,7,item 9,")
+  check({ "jgV", "g=" }, "a,1.25,2,3/b,4.00,5,6/c,7.00,item 9,")
+  check({ "g=j" }, "a,1.25,2,3/b,4.00,5,6/c,7,item 9,")
+  check({ "g==" }, "a,1.25,2.00,3.00/b,4,5,6/c,7,item 9,")
+  check({ ">$", "g=ip", "." }, "a,1.250,2.0,3.0/b,4.000,5.0,6.0/c,7.000,item 9,", 2)
+  check({ "g=w" }, "a,1.25,2,3/b,4,5,6/c,7,item 9,", 0)
+  check({ ">dw" }, "a,1.25,2,3/b,4,5,6/c,7,item 9,", 0)
+
+  check({ "<C-a>" }, "a,2.25,2,3/b,4,5,6/c,7,item 9,")
+  check({ "5<C-x>" }, "a,-3.75,2,3/b,4,5,6/c,7,item 9,")
+  check({ "3<C-a>", "j", "." }, "a,4.25,2,3/b,7,5,6/c,7,item 9,", 2)
+  check({ "vjjl", "<C-a>" }, "a,2.25,3,3/b,5,6,6/c,8,item 10,")
+  check({ "lvj", "10g<C-a>" }, "a,1.25,12,3/b,4,25,6/c,7,item 9,")
+  check({ "0<C-a>" }, "a,1.25,2,3/b,4,5,6/c,7,item 9,", 0)
+
+  for _, case in ipairs({
+    { "9", 1, "10" }, { "0", -1, "-1" }, { "-1", 1, "0" }, { "0.1", 1, "1.1" }, { ".5", 1, "1.5" }, { "-0.5", 1, "0.5" },
+    { "1,999", 1, "2,000" }, { "999", 1, "1000" }, { "12%", 1, "13%" }, { "1e3", 1, "1001" }, { "0.12", 0.01, "0.13" },
+    { "0.5", 0.01, "0.51" }, { "v007", 1, "v008" }, { "2024-01-05", 1, "2025-01-05" }, { "item 9 of 10", 1, "item 10 of 10" },
+    { "item 0", -1, "item 0" },
+  }) do
+    assert_eq(engine.increment(case[1], case[2]), case[3], case[1])
+  end
+  assert_eq(engine.increment("abc", 1), nil)
+
+  -- Numbers with separators are numbers
+  for text, value in pairs({ ["1,234"] = 1234, ["-1,234,567.89"] = -1234567.89, ["12,345"] = 12345, ["1,234.5%"] = 12.345 }) do
+    assert_eq(engine.parse_number(text), value, text)
+  end
+  for _, text in ipairs({ "1,23", "1234,567", "1,,234", ",123", "1,2345", "1,234,", "1,234.5.6" }) do
+    assert_eq(engine.parse_number(text), nil, text)
+  end
+  local buf = make_buf({ "1,500\t2,500\t" })
+  local sess = masu.open({ bufnr = buf, cursor_line = 1 })
+  sess:jump(1, 3)
+  sess:set_active_cell_value("=SUM(A1:B1)")
+  assert_eq(sess.state.cells[1][3].rendered, "4000")
+  sess:jump(1, 1)
+  sess:adjust_decimals(1)
+  assert_eq(sess.state.cells[1][1].rendered, "1,500.0")
+  sess:close()
+  cleanup_buf(buf)
+  assert_eq(engine.increment("", 1), nil)
+end)
+
+test("Text objects work in selections: viw, viW, vip, vap; and with operators: dip", function()
+  with_child({ "a\tb", "c\td", "\t", "\t", "e\tf", "g\t" }, vim.empty_dict(), function(keys, lua)
+    local sel = "return { S.state.selection_mode, require('masu.state').get_selection_bounds(S.state) }"
+    keys("vip")
+    assert_eq(lua(sel), { "row", 1, 1, 2, 2 })
+    keys("<Esc>", "gg", "vap")
+    assert_eq(lua(sel), { "row", 1, 1, 4, 2 })
+    keys("<Esc>", "G", "vap")
+    assert_eq(lua(sel), { "row", 3, 1, 6, 2 }, "no empty rows after: takes the ones before")
+    keys("<Esc>", "gg", "0", "viW")
+    assert_eq(lua(sel), { "cell", 1, 1, 1, 2 })
+    keys("<Esc>", "0", "viw")
+    assert_eq(lua(sel), { "cell", 1, 1, 1, 1 })
+    keys("iz", "<Esc>")
+    assert_eq(lua("return { vim.bo.filetype, S.state.selection_mode }"), { "masu", "none" })
+    keys("dip")
+    assert_eq(lua("return { S.state.nrows, rows()[3][1] }"), { 4, "e" })
+  end)
+end)
+
+test("A enters text after the last non-empty cell, I at the start of the first cell", function()
+  with_child({ "a\tb\tc\td", "\t\tx\t", "1\t2\t3\t4", "\t\t\t" }, vim.empty_dict(), function(keys, lua)
+    keys("j", "A", "new", OK)
+    assert_eq(lua("return rows()[2]"), { "", "", "x", "new" })
+    keys("I", "p", OK)
+    assert_eq(lua("return rows()[2]"), { "p", "", "x", "new" })
+    keys("$", "I", "q", OK)
+    assert_eq(lua("return rows()[2]"), { "qp", "", "x", "new" })
+
+    -- A full row grows the table, as one undo step, and not at all when cancelled
+    local n = lua("return #S.undo_stack")
+    keys("j", "A", "zzz", "<Esc>", ":q<CR>")
+    assert_eq(lua("return { S.state.ncols, #S.undo_stack, S.state.cursor.r, S.state.cursor.c }"), { 4, n, 3, 1 })
+    keys("A", "5", OK)
+    assert_eq(lua("return { S.state.ncols, rows()[3][5], #S.undo_stack }"), { 5, "5", n + 1 })
+    keys("u")
+    assert_eq(lua("return S.state.ncols"), 4)
+
+    keys("3G", "I", "0", OK)
+    assert_eq(lua("return rows()[3]"), { "01", "2", "3", "4" })
+    keys("G", "A", "e", OK)
+    assert_eq(lua("return rows()[4]"), { "e", "", "", "" }, "empty row starts at the first column")
+    keys(".", ".")
+    assert_eq(lua("return rows()[4]"), { "e", "e", "e", "" }, "dot repeats A")
+  end)
+end)
+
+test("<C-Space> / <S-Space> select column / row", function()
+  with_child(SHEET, vim.empty_dict(), function(keys, lua)
+    keys("j", "l", "<C-Space>")
+    assert_eq(lua("return { require('masu.state').get_selection_bounds(S.state) }"), { 1, 2, 4, 2 })
+    keys("<Esc>", "<S-Space>")
+    assert_eq(lua("return { require('masu.state').get_selection_bounds(S.state) }"), { 2, 1, 2, 4 })
+  end)
+end)
+
+test("Split position / size options and validation", function()
+  local dims = "return { vim.api.nvim_win_get_height(S.win), vim.api.nvim_win_get_width(S.win), vim.api.nvim_win_get_position(S.win) }"
+  with_child(SHEET, vim.empty_dict(), function(_, lua)
+    local d = lua(dims)
+    assert_true(math.abs(d[1] - 20) <= 1 and d[2] == 120 and d[3][1] > 15, "default is the bottom half: " .. vim.inspect(d))
+  end)
+  with_child(SHEET, { split = { position = "right" } }, function(_, lua)
+    local d = lua(dims)
+    assert_true(d[2] == 60 and d[3][2] == 60, "right half: " .. vim.inspect(d))
+  end)
+  with_child(SHEET, { split = { position = "top", size = 10 } }, function(_, lua)
+    local d = lua(dims)
+    assert_true(math.abs(d[1] - 10) <= 1 and d[3][1] == 0, "top 10 lines: " .. vim.inspect(d))
+  end)
+  local notify, msg = vim.notify, nil
+  vim.notify = function(m) msg = m end
+  masu.setup({ split = { position = "botom" } })
+  vim.notify = notify
+  assert_true(msg:find("bottom, top, left, right", 1, true) ~= nil, "lists valid values")
+  assert_eq(masu.config.split.position, "bottom")
 end)
 
 --------------------------------------------------------------------------------

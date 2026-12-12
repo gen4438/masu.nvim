@@ -4,8 +4,25 @@ local ui = require("masu.ui")
 
 local M = {}
 
+---@class masu.FloatConfig
+---@field border? "none"|"single"|"double"|"rounded"|"solid"|"shadow"|string[]
+---@field max_width_ratio? number  -- 0-1
+---@field max_height_ratio? number -- 0-1
+
+---@class masu.SplitConfig
+---@field position? "bottom"|"top"|"left"|"right"
+---@field size? number -- up to 1: fraction of the screen, above 1: number of lines/columns
+
+---@class masu.Config
+---@field window? "split"|"float"
+---@field close_on_save? boolean
+---@field output_format? "markdown"|"tsv"|"csv"|"space"
+---@field float? masu.FloatConfig
+---@field split? masu.SplitConfig
+
+---@type masu.Config
 local default_config = {
-  window = "float", -- "float" | "split"
+  window = "split", -- "split" | "float"
   close_on_save = false,
   output_format = nil, -- nil keeps input format; or "markdown"|"tsv"|"csv"|"space"
   float = {
@@ -14,17 +31,33 @@ local default_config = {
     max_height_ratio = 0.85,
   },
   split = {
-    position = "botright",
-    height = nil,
+    position = "bottom", -- "bottom" | "top" | "left" | "right"
+    size = 0.5, -- up to 1: fraction of the screen, above 1: number of lines/columns
   },
 }
 
 M.config = vim.deepcopy(default_config)
 
 --- Configure masu.nvim options.
----@param opts table|nil
+---@param opts masu.Config|nil
 function M.setup(opts)
   M.config = vim.tbl_deep_extend("force", vim.deepcopy(default_config), opts or {})
+
+  local function check(name, tbl, key, allowed)
+    if not vim.tbl_contains(allowed, tbl[key]) then
+      vim.notify(
+        string.format("masu: invalid %s: %s (expected: %s)", name, vim.inspect(tbl[key]), table.concat(allowed, ", ")),
+        vim.log.levels.WARN
+      )
+      tbl[key] = vim.tbl_get(default_config, unpack(vim.split(name, ".", { plain = true })))
+    end
+  end
+  check("window", M.config, "window", { "split", "float" })
+  check("split.position", M.config.split, "position", { "bottom", "top", "left", "right" })
+  if type(M.config.split.size) ~= "number" or M.config.split.size <= 0 then
+    vim.notify("masu: invalid split.size (expected: a positive number)", vim.log.levels.WARN)
+    M.config.split.size = default_config.split.size
+  end
 end
 
 --- Open the Markdown table, TSV, CSV, or space-delimited table in spreadsheet mode.

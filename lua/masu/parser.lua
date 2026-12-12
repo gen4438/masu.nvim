@@ -1,5 +1,19 @@
 local M = {}
 
+--- Lines of a cell. Tables have one line per row, so a line break is stored as the two characters "\\n".
+---@param text string
+---@return string[]
+function M.cell_lines(text)
+  return vim.split(text, "\\n", { plain = true })
+end
+
+--- Inverse of cell_lines().
+---@param lines string[]
+---@return string
+function M.join_cell_lines(lines)
+  return table.concat(lines, "\\n")
+end
+
 --- Convert 1-based column index to Excel-style letters (1 -> "A", 27 -> "AA").
 ---@param col number
 ---@return string

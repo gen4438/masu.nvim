@@ -2,15 +2,21 @@ local parser = require("masu.parser")
 
 local M = {}
 
-local ALLOWED_FUNCS = {
-  SUM = true,
-  AVG = true,
-  AVERAGE = true,
-  MIN = true,
-  MAX = true,
-  COUNT = true,
-  ROUND = true,
+--- Built-in functions (also drives completion and signature hints).
+M.FUNCTIONS = {
+  { name = "SUM", signature = "SUM(range, ...)", desc = "Total of the numbers" },
+  { name = "AVG", signature = "AVG(range, ...)", desc = "Average of the numbers" },
+  { name = "AVERAGE", signature = "AVERAGE(range, ...)", desc = "Average of the numbers" },
+  { name = "MIN", signature = "MIN(range, ...)", desc = "Smallest number" },
+  { name = "MAX", signature = "MAX(range, ...)", desc = "Largest number" },
+  { name = "COUNT", signature = "COUNT(range, ...)", desc = "How many numbers" },
+  { name = "ROUND", signature = "ROUND(value, digits)", desc = "Round to digits" },
 }
+
+local ALLOWED_FUNCS = {}
+for _, f in ipairs(M.FUNCTIONS) do
+  ALLOWED_FUNCS[f.name] = true
+end
 
 --- Check whether a number is finite (not NaN, not +/-inf).
 ---@param n any
@@ -43,7 +49,8 @@ function M.parse_number(str)
   end
 
   -- Comma-grouped number: e.g. "1,234", "-1,234,567.89"
-  if trimmed:match("^[+-]?%d%d?%d?(,%d%d%d)+(%.%d+)?$") then
+  local int = trimmed:match("^[+-]?(%d[%d,]*)%.?%d*$")
+  if int and int:gsub("^%d%d?%d?", "", 1):gsub(",%d%d%d", "") == "" then
     local stripped = trimmed:gsub(",", "")
     local n = tonumber(stripped)
     if n ~= nil and is_finite(n) then
@@ -139,6 +146,37 @@ local function add_commas(num_str)
   return sign .. int_part .. frac_part
 end
 
+--- Add `n` to the number in a cell value, like <C-a> in Vim. Keeps decimals, separators and "%".
+--- In other text the first number is changed ("item 9" -> "item 10", "v007" -> "v008").
+---@param raw string
+---@param n number
+---@return string|nil value nil when there is no number
+function M.increment(raw, n)
+  local lead, sign, int, frac, tail = raw:match("^(%s*)([+-]?)([%d,]*)(%.?%d*)(%%?%s*)$")
+  local num = M.parse_number(raw)
+  if num and int and (int .. frac):find("%d") then
+    local value = tonumber((sign == "-" and "-" or "") .. int:gsub(",", "") .. frac) + n
+    -- Decimals of the step, e.g. 0.01 for cells shown as percentages
+    local step_frac = string.format("%.10g", math.abs(n)):match("%.(%d+)$") or ""
+    local str = string.format("%." .. math.max(#frac - 1, #step_frac, 0) .. "f", value)
+    if not str:find("[1-9]") then
+      str = str:gsub("^%-", "")
+    end
+    return lead .. (int:find(",", 1, true) and add_commas(str) or str) .. tail
+  elseif num then
+    return M.format_clean_number(num + n)
+  end
+
+  local s, e = raw:find("%d+")
+  if not s then
+    return nil
+  end
+  local digits = raw:sub(s, e)
+  local value = math.max(0, tonumber(digits) + n)
+  local width = digits:sub(1, 1) == "0" and #digits or 1
+  return raw:sub(1, s - 1) .. string.format("%0" .. width .. ".0f", value) .. raw:sub(e + 1)
+end
+
 --- Determine current visible decimal places of a cell (used when +/- adjusts decimals from nil).
 ---@param cell MasuCell
 ---@return number
@@ -204,7 +242,8 @@ function M.format_cell(cell)
     end
   end
 
-  if cell.comma then
+  -- Values typed with separators keep them when only the decimals change
+  if cell.comma or raw:find(",", 1, true) then
     str = add_commas(str)
   end
 
@@ -220,7 +259,13 @@ function M.transpile_formula(formula)
     return nil, "#ERR"
   end
 
+  -- "$" only matters when a formula is copied, so evaluate $B$2 as B2 (a stray "$" stays and is an error)
   local body = formula:sub(2)
+  body = body:gsub("()%$?([A-Za-z]+)%$?(%d+)", function(pos, col, row)
+    if not body:sub(pos - 1, pos - 1):match("[%w_$]") or pos == 1 then
+      return col .. row
+    end
+  end)
   local tokens = {}
   local i = 1
   local len = #body

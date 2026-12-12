@@ -1,7 +1,7 @@
 # masu.nvim
 
 Pure Lua spreadsheet mode plugin for Neovim (0.10+, zero external dependencies).  
-Open a Markdown table, TSV, CSV, or space-delimited table in a temporary spreadsheet UI, apply Excel-like number formatting and formulas, and write the result back to the original buffer in a single undoable edit.
+Open a Markdown table, TSV, CSV, or space-delimited table in a temporary spreadsheet UI, apply Excel-like number formatting and formulas, and save the result back to the original file with `:w`.
 
 ## Features
 
@@ -19,7 +19,7 @@ Open a Markdown table, TSV, CSV, or space-delimited table in a temporary spreads
   - TSV, CSV, and space-delimited tables keep metadata in session memory (automatically freed on `BufWipeout`) and write pure data strings to the file (CSV automatically quotes values containing `,` or `"` such as `"1,234.50"`).
   - Detects manual buffer edits on reopen by comparing `rendered` values and discards stale cell metadata automatically.
 - **Sandboxed formula engine**:
-  - A1 / range references (`A1`, `AA12`, `B2:D5`, case-insensitive), `+ - * / ^ ( )`.
+  - A1 / range references (`A1`, `AA12`, `B2:D5`, case-insensitive), absolute references (`$B$2`, `B$2`, `$B2`), `+ - * / ^ ( )`.
   - Built-in functions: `SUM`, `AVG` / `AVERAGE`, `MIN`, `MAX`, `COUNT`, `ROUND`.
   - Recursive dependency resolution, cycle detection (`#CYCLE`), division-by-zero (`#DIV/0`), and syntax/runtime errors (`#ERR`) inside a sandboxed `load(..., "t", env)` environment.
 
@@ -27,54 +27,158 @@ Open a Markdown table, TSV, CSV, or space-delimited table in a temporary spreads
 
 ```lua
 {
-  dir = "/path/to/masu.nvim",
+  "gen4438/masu.nvim",
   cmd = "MasuOpen",
-  opts = {
-    window = "float",       -- "float" | "split"
-    close_on_save = false,  -- true to close spreadsheet mode on w / <C-s> / W
-    output_format = nil,    -- nil keeps input format; or "markdown"|"tsv"|"csv"|"space"
-    float = {
-      border = "rounded",
-      max_width_ratio = 0.9,
-      max_height_ratio = 0.85,
-    },
-    split = {
-      position = "botright",
-      height = nil,
-    },
+  opts = {}, -- the defaults open the bottom half of the screen
+}
+```
+
+## Configuration
+
+Default values:
+
+```lua
+opts = {
+  window = "split",
+  close_on_save = false,
+  output_format = nil,
+  split = {
+    position = "bottom",
+    size = 0.5,
+  },
+  float = {
+    border = "rounded",
+    max_width_ratio = 0.9,
+    max_height_ratio = 0.85,
   },
 }
 ```
 
+| Option | Accepted values | Description |
+|---|---|---|
+| `window` | `"split"`, `"float"` | Open in a split or a floating window |
+| `close_on_save` | `true`, `false` | Close spreadsheet mode after `:w` |
+| `output_format` | `nil`, `"markdown"`, `"tsv"`, `"csv"`, `"space"` | Format written back (`nil` keeps the input format) |
+| `split.position` | `"bottom"`, `"top"`, `"left"`, `"right"` | Side of the screen used by the split |
+| `split.size` | number | Up to `1`: fraction of the screen (`0.5` = half). Above `1`: lines (`bottom` / `top`) or columns (`left` / `right`) |
+| `float.border` | `"rounded"`, `"single"`, `"double"`, `"solid"`, `"shadow"`, `"none"` | Border style (see `:help nvim_open_win()`) |
+| `float.max_width_ratio` | `0` - `1` | Maximum width as a fraction of the screen |
+| `float.max_height_ratio` | `0` - `1` | Maximum height as a fraction of the screen |
+
 ## Keymaps (inside spreadsheet mode)
+
+Press `g?` to show this list inside Neovim. **A cell is a word, a run of non-empty cells is a WORD, and a row is a line**; with that in mind, Vim's grammar applies. Keys not listed here keep their usual meaning, including your own mappings.
+
+### Motions
+
+| Key | Moves to | After an operator (`y`, `d`, `c`, `>`, ...) |
+|---|---|---|
+| `h` / `l` | Left / right cell | Cells before / from the cursor |
+| `w`, `e` / `b` | Next / previous cell, continuing on the next / previous row | Cells from / before the cursor (stays in the row) |
+| `W` / `B` / `E` | Next / previous start, or end, of a run of non-empty cells | `dW` up to the next run, `dE` to the end of the run, `dB` back to its start (stays in the row) |
+| `0`, `^` / `$` | First / last column | Cells up to there |
+| `j` / `k` | Row below / above | Whole rows |
+| `gg` / `G` / `{n}G` | First / last / nth row | Whole rows up to there |
+| `iw`, `aw` | - | The cell |
+| `iW` / `aW` | - | The run of non-empty cells around the cursor / including the empty cells next to it |
+| `ip` / `ap` | - | The run of non-empty rows around the cursor / including the empty rows next to it |
+| `/`, `n`, `<C-d>`, mouse, ... | Nearest cell | Works within a row, or for whole rows |
+
+### Operators
+
+| Key | Action |
+|---|---|
+| `y{motion}` | Copy: `yw` cell, `yy` row, `y$`, `yj`, `yG`, ... |
+| `d{motion}` | Delete: `dw` empties the cell, `dd` removes the row, `d$`, `dj`, ... |
+| `gd{motion}` | Delete and close the gap: `gdw` moves the cells on the right one to the left, `gdd` = `dd`. With a column selection (`gV` `gd`) the columns are removed |
+| `>{motion}` / `<{motion}` | More / fewer decimal places: `>w` cell, `>>` all numbers in the row, `>j`, ... In a selection `>` / `<`, with a count for several places (`2>`) |
+| `g={motion}` | Align decimal places to the longest one, per column: `gV` `g=` this column, `g=ip` the whole table, `g==` across the row |
+| `<C-a>` / `<C-x>` | Add / subtract 1, or the count, for the cell or every number in the selection. Text works too (`item 9` → `item 10`) |
+| `g<C-a>` / `g<C-x>` | In a selection: add 1, 2, 3, ... (turns a column of `0` into a sequence) |
+| `c{motion}` | Change: `cw` cell, `cc` empties the row and edits its first cell, ... |
+| `x` `X` `D` `C` `Y` `S` | Same as `dl` `dh` `d$` `c$` `y$` `cc` |
+| `.` | Repeat the last change (formulas are adjusted as if copied) |
+
+Counts (`3yw`, `2dd`, `d2j`) and registers (`"ayw`) work. `d` empties cells and the other cells do not move; `gd` closes the gap. References in formulas follow cells shifted by `gi` / `ga` / `gd`. With a selection, operators apply to it directly.
+
+The `g` variants shift the rest of the row, the plain keys keep every other cell in place:
+
+| | Keep the table's shape | Shift the row |
+|---|---|---|
+| Enter | `i` / `a` | `gi` / `ga` |
+| Delete | `dw` | `gdw` |
+| Paste | `p` / `P` | `gp` / `gP` |
+
+### Other keys
 
 | Category | Key | Action |
 |---|---|---|
-| Move | `h` / `j` / `k` / `l` | Move cursor by cell |
-| | `<Tab>` / `<S-Tab>` | Move right / left |
-| | `0` / `$` / `gg` / `G` | First col / last col / first row / last row |
-| Select | `v` | Toggle rectangular cell selection |
-| | `V` | Toggle row selection |
-| | `<C-v>` | Toggle column selection (data rows only, excluding row 1 header) |
-| | `gV` | Toggle full column selection (including row 1 header) |
-| | `ga` | Select entire table |
+| Select | `v` / `<C-v>` | Select cells |
+| | `V` / `<S-Space>` | Select rows |
+| | `gV` / `<C-Space>` | Select columns |
+| | `iw` `iW` `ip` ... (while selecting) | Select a text object: `viW`, `vip`, ... (`ggVG` selects the entire table) |
 | | `o` (while selecting) | Swap selection anchor and cursor |
 | | `<Esc>` | Clear selection |
-| Format | `+` / `-` | Increase / decrease decimal places |
-| | `,` | Toggle 3-digit comma separator |
-| | `%` | Toggle percentage display |
-| | `r` | Reset formatting |
-| Edit / Calc | `i` / `<CR>` | Edit active cell |
-| | `=` | Enter formula (prefilled with `=`) |
-| | `s` | Insert / auto-compute `SUM` below or to the right of selection |
-| | `x` | Clear selected cells |
-| Rows | `o` (not selecting) / `O` | Insert empty row below / above |
-| | `dd` | Delete current row (or selected rows) |
-| Save / Exit | `w` / `<C-s>` | Write back to source buffer (using current output format) |
-| | `W` | Pick output format (`markdown`/`csv`/`tsv`/`space`) and write back |
-| | `gf` | Change output format for subsequent `w` / `<C-s>` / `ZZ` |
-| | `ZZ` | Write back and close |
-| | `q` | Close without writing |
+| Edit | `i` / `a` / `<CR>` | Edit cell (type `=` first for a formula) |
+| | `gi` / `ga` | **Insert** a cell at / after the cursor and shift the rest of the row to the right (adds a column if the row is full) |
+| | `A` | Enter text right of the last non-empty cell of the row (adds a column if the row is full, which stays even when confirmed empty) |
+| | `I` | Edit the first cell of the row, with the cursor at its start |
+| | `o` / `O` | Insert empty row below / above |
+| | `go` / `gO` | Insert empty column to the right / left (`$go`: at the right end, `3go`: three columns) |
+| Paste | `p` | Copied rows: insert as **new rows** below. Cells: paste **over** cells, from the cursor to the right |
+| | `P` | Copied rows: insert as **new rows** above. Cells: paste **over** cells to the left, the last one at the cursor |
+| | `p` (while selecting) | Overwrite / fill the selection (e.g. `yy`, then `V` `p` on another row) |
+| | `gp` / `gP` | Copied rows: same as `p` / `P`. Cells: **insert** after / at the cursor and shift the rest of the row to the right (`gdw` `gP` restores, `gdw` `gp` swaps two cells). Columns (`gV`): insert as new columns |
+| Undo | `u` / `<C-r>` | Undo / redo |
+| Number format | `g,` | Toggle thousands separator |
+| | `g%` | Toggle percentage |
+| | `g0` | Reset number format |
+| Save / Exit | `:w` | Save to the source file |
+| | `:wq` / `:x` / `ZZ` | Save and close |
+| | `:q` / `:q!` | Close (`:q` refuses if there are unsaved changes) / discard changes |
+| | `:MasuFormat [markdown\|csv\|tsv\|space]` | Format written by the next `:w` (without argument: pick from a list) |
+
+`<S-Space>` only reaches Neovim in terminals that support extended keys (kitty, WezTerm, Ghostty, foot, ...; tmux needs `extended-keys on`). If the terminal, OS, or an input method captures `<S-Space>` / `<C-Space>`, use `V` / `gV`.
+
+### Saving
+
+Saving replaces the table in the source buffer as a single undo step **and writes that file to disk**, including any other unsaved changes in it. If the source buffer has no file, only the buffer is updated. Lines added or removed around the table while the sheet is open are handled; if the table itself was edited, masu.nvim asks before overwriting it. `[+]` in the sheet means there are unsaved changes.
+
+### Copying
+
+- Formulas are copied with relative references: `=B2*C2` copied one row down becomes `=B3*C3`. Deleting and pasting (`dw`, `p`) keeps references as they are.
+- Use `$` to keep a reference fixed when copying: `$B$2` (both), `B$2` (row), `$B2` (column). Press `<F4>` while editing to switch between them.
+- Copied cells also go to the Vim register as TSV, and TSV text from other applications (such as Excel) can be pasted with `p`. The system clipboard is used when `clipboard=unnamedplus` is set, or with `"+y` / `"+p`.
+
+### Entering formulas
+
+Edit a cell and type `=`: a popup lists the available functions with their arguments. Inside a function, the numeric range above / to the left of the cell is suggested.
+
+| Key | Action |
+|---|---|
+| `<Tab>` / `<CR>` | Accept the completion while the popup is open |
+| `<C-n>` / `<C-p>` | Select next / previous candidate |
+| `<CR>` | Confirm and go to the cell below (missing `)` are added) |
+| `<S-CR>` / `<C-CR>` / `<C-j>` | Line break in the cell |
+| `<Tab>` / `<S-Tab>` | Confirm and edit the next / previous cell, staying in the same mode |
+| `<F4>` | Cycle the reference at the cursor: `B2` → `$B$2` → `B$2` → `$B2` |
+| `<Esc>` | Normal mode |
+
+The cell editor is a small Vim buffer, so normal mode motions and operators (`ciw`, `b`, `u`, `o` for a new line, ...) work. In normal mode:
+
+| Key | Action |
+|---|---|
+| `<CR>` | Confirm and go to the cell below |
+| `:wq` / `ZZ` | Confirm and stay on the cell |
+| `<Tab>` / `<S-Tab>` | Confirm and edit the next / previous cell, staying in the same mode |
+| `:w` | Apply to the sheet and keep editing |
+| `:q` | Close without applying |
+
+A line break is shown as such in the sheet and stored as the two characters `\n` in the file, since these formats have one line per row. Any `\n` already in the file is shown as a line break, too.
+
+`<S-CR>` and `<C-CR>` only reach Neovim in terminals that support extended keys (see the note on `<S-Space>`); otherwise they act as `<CR>`. `<C-j>` works everywhere.
+
+For example, `i` `=su` `<Tab>` `<Tab>` `<CR>` below a column of numbers enters `=SUM(B2:B5)`.
 
 ## Running Tests
 
