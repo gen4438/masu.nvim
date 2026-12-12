@@ -73,7 +73,8 @@ function M.candidates(before, st, r, c)
   local upper = word:upper()
   local func = enclosing_function(head)
 
-  if func and func ~= "ROUND" then
+  local def = engine.get_function(func)
+  if def and def.aggregate then
     for _, cand in ipairs(nearby_ranges(st, r, c)) do
       if cand.range ~= upper and vim.startswith(cand.range, upper) then
         items[#items + 1] = { word = cand.range, menu = cand.desc, icase = 1 }
@@ -142,11 +143,9 @@ end
 ---@return string
 local function hint(before)
   if before:sub(1, 1) == "=" then
-    local name = enclosing_function(before)
-    for _, f in ipairs(engine.FUNCTIONS) do
-      if f.name == name then
-        return string.format(" %s - %s ", f.signature, f.desc)
-      end
+    local f = engine.get_function(enclosing_function(before))
+    if f then
+      return string.format(" %s - %s ", f.signature, f.desc)
     end
   end
   return " <CR> ok  <S-CR> newline  <Tab> next  <F4> $  <Esc> normal "

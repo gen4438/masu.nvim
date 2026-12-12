@@ -271,6 +271,31 @@ The cell editor is a small Vim buffer, so normal mode motions and operators (`ci
 
 A line break is shown as such in the sheet and stored as the two characters `\n` in the file, since these formats have one line per row. Any `\n` already in the file is shown as a line break, too.
 
+### Adding a function
+
+The built-in set is small on purpose: masu.nvim is for quick edits, not a replacement for Excel. Functions are defined in one place, `M.FUNCTIONS` in [`lua/masu/engine.lua`](lua/masu/engine.lua). An entry added there works in formulas and shows up in completion, argument hints, and the `g?` help:
+
+```lua
+-- =TAX(B2): `fn` gets the arguments as they are
+{
+  name = "TAX",
+  signature = "TAX(value)",
+  desc = "With tax",
+  fn = function(x) return x * 1.1 end,
+},
+-- =SPAN(B2:B5): with `aggregate`, `fn` gets a list of all numbers in the arguments,
+-- and completion suggests nearby ranges
+{
+  name = "SPAN",
+  signature = "SPAN(range, ...)",
+  desc = "Max - min",
+  aggregate = true,
+  fn = function(nums) return math.max(unpack(nums)) - math.min(unpack(nums)) end,
+},
+```
+
+Names are upper case here; formulas accept any case.
+
 `<S-CR>` and `<C-CR>` only reach Neovim in terminals that support extended keys (see the note on `<S-Space>`); otherwise they act as `<CR>`. `<C-j>` works everywhere.
 
 For example, `i` `=su` `<Tab>` `<Tab>` `<CR>` below a column of numbers enters `=SUM(B2:B5)`.

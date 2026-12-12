@@ -2,22 +2,6 @@ local parser = require("masu.parser")
 
 local M = {}
 
---- Built-in functions (also drives completion and signature hints).
-M.FUNCTIONS = {
-  { name = "SUM", signature = "SUM(range, ...)", desc = "Total of the numbers" },
-  { name = "AVG", signature = "AVG(range, ...)", desc = "Average of the numbers" },
-  { name = "AVERAGE", signature = "AVERAGE(range, ...)", desc = "Average of the numbers" },
-  { name = "MIN", signature = "MIN(range, ...)", desc = "Smallest number" },
-  { name = "MAX", signature = "MAX(range, ...)", desc = "Largest number" },
-  { name = "COUNT", signature = "COUNT(range, ...)", desc = "How many numbers" },
-  { name = "ROUND", signature = "ROUND(value, digits)", desc = "Round to digits" },
-}
-
-local ALLOWED_FUNCS = {}
-for _, f in ipairs(M.FUNCTIONS) do
-  ALLOWED_FUNCS[f.name] = true
-end
-
 --- Check whether a number is finite (not NaN, not +/-inf).
 ---@param n any
 ---@return boolean
@@ -308,7 +292,7 @@ function M.transpile_formula(formula)
             local next_non_ws = body:match("^%s*(.)", next_idx)
             if next_non_ws == "(" then
               local fname = ident:upper()
-              if not ALLOWED_FUNCS[fname] then
+              if not M.get_function(fname) then
                 return nil, "#ERR"
               end
               tokens[#tokens + 1] = fname
@@ -393,6 +377,107 @@ local function collect_numbers(...)
   return nums
 end
 
+local function average(nums)
+  if #nums == 0 then
+    raise_formula_error("#DIV/0")
+  end
+  local total = 0
+  for _, n in ipairs(nums) do
+    total = total + n
+  end
+  return total / #nums
+end
+
+---@class masu.Function
+---@field name string upper case
+---@field signature string shown in the completion popup and as a hint while typing the arguments
+---@field desc string
+---@field aggregate boolean|nil `fn` gets the list of all numbers in the arguments; completion suggests ranges
+---@field fn function otherwise `fn` gets the arguments as they are
+
+--- Functions available in formulas. This is the only place to edit to add one: evaluation,
+--- completion, hints and the help window all use this list.
+---@type masu.Function[]
+M.FUNCTIONS = {
+  {
+    name = "SUM",
+    signature = "SUM(range, ...)",
+    desc = "Total of the numbers",
+    aggregate = true,
+    fn = function(nums)
+      local total = 0
+      for _, n in ipairs(nums) do
+        total = total + n
+      end
+      return total
+    end,
+  },
+  { name = "AVG", signature = "AVG(range, ...)", desc = "Average of the numbers", aggregate = true, fn = average },
+  { name = "AVERAGE", signature = "AVERAGE(range, ...)", desc = "Average of the numbers", aggregate = true, fn = average },
+  {
+    name = "MIN",
+    signature = "MIN(range, ...)",
+    desc = "Smallest number",
+    aggregate = true,
+    fn = function(nums)
+      local min = nums[1] or 0
+      for _, n in ipairs(nums) do
+        min = math.min(min, n)
+      end
+      return min
+    end,
+  },
+  {
+    name = "MAX",
+    signature = "MAX(range, ...)",
+    desc = "Largest number",
+    aggregate = true,
+    fn = function(nums)
+      local max = nums[1] or 0
+      for _, n in ipairs(nums) do
+        max = math.max(max, n)
+      end
+      return max
+    end,
+  },
+  {
+    name = "COUNT",
+    signature = "COUNT(range, ...)",
+    desc = "How many numbers",
+    aggregate = true,
+    fn = function(nums)
+      return #nums
+    end,
+  },
+  {
+    name = "ROUND",
+    signature = "ROUND(value, digits)",
+    desc = "Round to digits",
+    fn = function(val, digits)
+      if type(val) ~= "number" then
+        raise_formula_error("#ERR")
+      end
+      if not is_finite(val) then
+        raise_formula_error("#DIV/0")
+      end
+      if digits ~= nil and (type(digits) ~= "number" or not is_finite(digits)) then
+        raise_formula_error("#ERR")
+      end
+      return M.round(val, digits or 0)
+    end,
+  },
+}
+
+---@param name string|nil upper case
+---@return masu.Function|nil
+function M.get_function(name)
+  for _, f in ipairs(M.FUNCTIONS) do
+    if f.name == name then
+      return f
+    end
+  end
+end
+
 --- Recalculate all cells in a MasuState, resolving formula dependencies, cycles, and formatting.
 ---@param state MasuState
 function M.recalculate(state)
@@ -402,6 +487,8 @@ function M.recalculate(state)
   local function cell_key(r, c)
     return tostring(r) .. ":" .. tostring(c)
   end
+
+  local env
 
   ---@return { kind: "number"|"string"|"empty"|"error", value: any }
   local function eval_cell(r, c)
@@ -446,97 +533,6 @@ function M.recalculate(state)
       return res
     end
 
-    local env = {
-      __cell = function(tr, tc)
-        local ref_res = eval_cell(tr, tc)
-        if ref_res.kind == "error" then
-          raise_formula_error(ref_res.value)
-        elseif ref_res.kind == "empty" then
-          return 0
-        else
-          return ref_res.value
-        end
-      end,
-      __range = function(r1, c1, r2, c2)
-        local sr, er = math.min(r1, r2), math.max(r1, r2)
-        local sc, ec = math.min(c1, c2), math.max(c1, c2)
-        local values = {}
-        for rr = sr, er do
-          for cc = sc, ec do
-            local ref_res = eval_cell(rr, cc)
-            if ref_res.kind == "error" then
-              raise_formula_error(ref_res.value)
-            elseif ref_res.kind == "number" then
-              values[#values + 1] = ref_res.value
-            end
-          end
-        end
-        return { __is_range = true, values = values }
-      end,
-      SUM = function(...)
-        local nums = collect_numbers(...)
-        local total = 0
-        for _, n in ipairs(nums) do
-          total = total + n
-        end
-        return total
-      end,
-      AVG = function(...)
-        local nums = collect_numbers(...)
-        if #nums == 0 then
-          raise_formula_error("#DIV/0")
-        end
-        local total = 0
-        for _, n in ipairs(nums) do
-          total = total + n
-        end
-        return total / #nums
-      end,
-      MIN = function(...)
-        local nums = collect_numbers(...)
-        if #nums == 0 then
-          return 0
-        end
-        local m = nums[1]
-        for idx = 2, #nums do
-          if nums[idx] < m then
-            m = nums[idx]
-          end
-        end
-        return m
-      end,
-      MAX = function(...)
-        local nums = collect_numbers(...)
-        if #nums == 0 then
-          return 0
-        end
-        local m = nums[1]
-        for idx = 2, #nums do
-          if nums[idx] > m then
-            m = nums[idx]
-          end
-        end
-        return m
-      end,
-      COUNT = function(...)
-        local nums = collect_numbers(...)
-        return #nums
-      end,
-      ROUND = function(val, digits)
-        if type(val) ~= "number" then
-          raise_formula_error("#ERR")
-        end
-        if not is_finite(val) then
-          raise_formula_error("#DIV/0")
-        end
-        if digits ~= nil and (type(digits) ~= "number" or not is_finite(digits)) then
-          raise_formula_error("#ERR")
-        end
-        return M.round(val, digits or 0)
-      end,
-    }
-    env.AVERAGE = env.AVG
-
     -- Sandboxed execution: "t" disables binary chunks, env isolates all globals
     local chunk, load_err = load("return (" .. lua_expr .. ")", "formula", "t", env)
     if not chunk or load_err then
@@ -577,6 +573,41 @@ function M.recalculate(state)
       memo[key] = res
       return res
     end
+  end
+
+  -- Everything a formula can access
+  env = {
+    __cell = function(tr, tc)
+      local ref_res = eval_cell(tr, tc)
+      if ref_res.kind == "error" then
+        raise_formula_error(ref_res.value)
+      elseif ref_res.kind == "empty" then
+        return 0
+      else
+        return ref_res.value
+      end
+    end,
+    __range = function(r1, c1, r2, c2)
+      local sr, er = math.min(r1, r2), math.max(r1, r2)
+      local sc, ec = math.min(c1, c2), math.max(c1, c2)
+      local values = {}
+      for rr = sr, er do
+        for cc = sc, ec do
+          local ref_res = eval_cell(rr, cc)
+          if ref_res.kind == "error" then
+            raise_formula_error(ref_res.value)
+          elseif ref_res.kind == "number" then
+            values[#values + 1] = ref_res.value
+          end
+        end
+      end
+      return { __is_range = true, values = values }
+    end,
+  }
+  for _, f in ipairs(M.FUNCTIONS) do
+    env[f.name] = f.aggregate and function(...)
+      return f.fn(collect_numbers(...))
+    end or f.fn
   end
 
   for r = 1, state.nrows do

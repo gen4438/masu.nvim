@@ -1711,6 +1711,26 @@ test("A enters text after the last non-empty cell, I at the start of the first c
   end)
 end)
 
+test("A function is defined in one place: evaluation and completion follow engine.FUNCTIONS", function()
+  with_child({ "1", "2", "" }, vim.empty_dict(), function(keys, lua)
+    lua([[
+      local list = require("masu.engine").FUNCTIONS
+      table.insert(list, { name = "TAX", signature = "TAX(value)", desc = "With tax", fn = function(x) return x * 2 end })
+      table.insert(list, { name = "SPAN", signature = "SPAN(range, ...)", desc = "Max - min", aggregate = true,
+        fn = function(nums) return math.max(unpack(nums)) - math.min(unpack(nums)) end })
+    ]])
+    assert_eq(lua([[
+      local function words(text)
+        local _, items = require("masu.editor").candidates(text, S.state, 3, 1)
+        return vim.tbl_map(function(i) return i.word end, items)
+      end
+      return { words("=ta"), words("=TAX("), words("=sp"), words("=SPAN(") }
+    ]]), { { "TAX(" }, {}, { "SPAN(" }, { "A1:A2" } })
+    keys("G", "i", "=tax(A2)+SPAN(A1:A2)", OK)
+    assert_eq(lua("return rows()[3][1]"), "5")
+  end)
+end)
+
 test("gv selects the previous area again", function()
   with_child({ "1\t2\t3", "4\t5\t6", "7\t8\t9" }, vim.empty_dict(), function(keys, lua)
     local function selection()
