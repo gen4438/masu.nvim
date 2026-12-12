@@ -3,6 +3,27 @@ if vim.g.loaded_masu then
 end
 vim.g.loaded_masu = 1
 
+vim.api.nvim_create_user_command("MasuNew", function(opts)
+  local args = {}
+  for _, arg in ipairs(opts.fargs) do
+    local rows, cols = arg:match("^(%d+)[xX](%d+)$")
+    if rows then
+      args.rows, args.cols = tonumber(rows), tonumber(cols)
+    else
+      args.format = arg
+    end
+  end
+  require("masu").new(args)
+end, {
+  nargs = "*",
+  complete = function(arg_lead)
+    return vim.tbl_filter(function(item)
+      return vim.startswith(item, arg_lead)
+    end, { "markdown", "tsv", "csv", "space", "3x3" })
+  end,
+  desc = "Create a table at the cursor (:MasuNew [{rows}x{cols}] [format])",
+})
+
 vim.api.nvim_create_user_command("MasuOpen", function(opts)
   local in_fmt = nil
   local out_fmt = nil

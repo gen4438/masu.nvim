@@ -29,6 +29,7 @@ local M = {}
 ---@field anchor { r: number, c: number }
 ---@field selection_mode "none"|"cell"|"row"|"col_all"
 ---@field modified boolean
+---@field new { line: string, col: number }|nil Not in the source buffer yet: the cursor line and where to insert in it
 
 -- In-memory TSV metadata cache keyed by source bufnr
 ---@type table<number, table<string, table>>
@@ -194,7 +195,8 @@ function M.from_detection(src_buf, src_win, detection, opts)
     cursor = { r = 1, c = 1 },
     anchor = { r = 1, c = 1 },
     selection_mode = "none",
-    modified = false,
+    -- A pending format conversion is something to save (:x and ZZ only write modified buffers)
+    modified = opts.output_format ~= nil and opts.output_format ~= detection.format,
   }
 end
 

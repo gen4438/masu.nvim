@@ -60,6 +60,51 @@ function M.setup(opts)
   end
 end
 
+-- Filetypes whose whole buffer may be a table. Anything else (prose, code) is never opened as one.
+local TABLE_FILETYPES = { [""] = true, text = true, csv = true, tsv = true }
+
+--- Create a table at the cursor. Nothing is inserted until it is saved; a single cell is then
+--- inserted as plain text after the cursor, anything larger as a table below the cursor line.
+---@param opts table|nil { rows?: number, cols?: number, format?: string, bufnr?: number, win?: number }
+---@return MasuSession|nil
+function M.new(opts)
+  opts = opts or {}
+  local buf = opts.bufnr or vim.api.nvim_get_current_buf()
+  local win = opts.win or vim.api.nvim_get_current_win()
+  local ft = vim.bo[buf].filetype
+  local requested = opts.format or M.config.output_format
+  local format = parser.normalize_format(requested or ((ft == "csv" or ft == "tsv") and ft or "markdown"))
+  if not format then
+    vim.notify("masu: unsupported format: " .. requested .. " (expected: markdown, tsv, csv, space)", vim.log.levels.WARN)
+    return nil
+  end
+
+  local pos = vim.api.nvim_win_get_cursor(win)
+  local line = vim.api.nvim_buf_get_lines(buf, pos[1] - 1, pos[1], false)[1]
+  local rows, alignments = {}, {}
+  for r = 1, math.max(1, opts.rows or 1) do
+    rows[r] = {}
+    for c = 1, math.max(1, opts.cols or 1) do
+      rows[r][c] = ""
+      alignments[c] = "default"
+    end
+  end
+  local st = state_mod.from_detection(buf, win, {
+    format = format,
+    start_line = pos[1],
+    end_line = pos[1],
+    parsed = { rows = rows, alignments = alignments, has_separator = format == "markdown", space_aligned = true },
+  })
+  st.new = {
+    line = line,
+    col = line == "" and 0 or math.min(#line, pos[2] + 1 + vim.str_utf_end(line, math.min(#line, pos[2] + 1))),
+  }
+
+  local session = ui.open(st, M.config)
+  session:edit_cell()
+  return session
+end
+
 --- Open the Markdown table, TSV, CSV, or space-delimited table in spreadsheet mode.
 ---@param opts table|nil { range?: number, line1?: number, line2?: number, bufnr?: number, win?: number, cursor_line?: number, format?: string, output_format?: string }
 ---@return MasuSession|nil
@@ -85,6 +130,13 @@ function M.open(opts)
   end
 
   local detection, err = parser.detect_and_parse(src_buf, opts)
+  local whole_buffer = detection and detection.format ~= "markdown" and (not opts.range or opts.range == 0)
+  if
+    (whole_buffer and (opts.format or "") == "" and not TABLE_FILETYPES[vim.bo[src_buf].filetype])
+    or (not detection and parser.normalize_format(opts.format or "") == "markdown")
+  then
+    return M.new({ bufnr = src_buf, win = src_win, format = out_fmt })
+  end
   if not detection then
     vim.notify("masu: " .. (err or "failed to detect table"), vim.log.levels.WARN)
     return nil

@@ -1349,6 +1349,66 @@ test("W / B / E / iW / aW work on runs of non-empty cells", function()
   end)
 end)
 
+test(":MasuNew inserts a value or a table; :MasuOpen never opens prose or code as a table", function()
+  --- Open with `cmd` at `pos` in a buffer, type keys; returns the source lines
+  local function run(lines, ft, pos, cmd, keyseq)
+    local result
+    with_child({ "x" }, vim.empty_dict(), function(keys, lua)
+      lua([[
+        S:close()
+        local lines, ft, pos, cmd = ...
+        vim.cmd("enew!")
+        SRC = vim.api.nvim_get_current_buf()
+        vim.bo.filetype = ft
+        vim.api.nvim_buf_set_lines(SRC, 0, -1, false, lines)
+        vim.api.nvim_win_set_cursor(0, pos)
+        vim.cmd(cmd)
+      ]], lines, ft, pos, cmd)
+      vim.wait(50)
+      for _, k in ipairs(keyseq) do
+        keys(k)
+      end
+      result = lua("return { vim.api.nvim_buf_get_lines(SRC, 0, -1, false), vim.api.nvim_win_get_cursor(0)[2] }")
+    end)
+    return result[1], result[2]
+  end
+
+  -- Calculator: after the cursor, multibyte safe
+  local lines, col = run({ "合計は円です" }, "markdown", { 1, 6 }, "MasuNew", { "=12*34", "<CR>", ":wq<CR>" })
+  assert_eq(lines, { "合計は408円です" })
+  assert_eq(col, #"合計は408" - 1, "cursor on the inserted value")
+  assert_eq(run({ "" }, "markdown", { 1, 0 }, "MasuNew", { "=1/4", "<CR>", "g%", ":wq<CR>" }), { "25%" })
+  assert_eq(run({ "a b" }, "markdown", { 1, 0 }, "MasuNew", { "1", "<CR>", ":w<CR>", "cw", "22", "<CR>", ":wq<CR>" }),
+    { "a22 b" }, "saving again replaces the value")
+  assert_eq(run({ "a b" }, "markdown", { 1, 0 }, "MasuNew", { "<Esc>", ":q<CR>", ":q<CR>" }), { "a b" }, "nothing without saving")
+
+  -- Tables
+  local table_lines = { "| a   | b   |", "| --- | --- |", "| 1   | 2   |" }
+  local typed = { "a", "<Tab>", "b", "<Tab>", "1", "<Tab>", "2", "<CR>", ":wq<CR>" }
+  local got = run({ "before", "after" }, "markdown", { 1, 0 }, "MasuNew 2x2", typed)
+  assert_eq(#got, 7)
+  assert_eq({ got[1], got[2], got[6], got[7] }, { "before", "", "", "after" })
+  assert_eq(parser.parse_markdown(vim.list_slice(got, 3, 5)).rows, parser.parse_markdown(table_lines).rows)
+  got = run({ "before", "", "", "after" }, "markdown", { 2, 0 }, "MasuNew 2x2", typed)
+  assert_eq({ #got, got[1], got[2], got[6], got[7] }, { 7, "before", "", "", "after" }, "stays separated from the text")
+  got = run({ "before", "", "" }, "markdown", { 3, 0 }, "MasuNew 2x2", typed)
+  assert_eq({ #got, got[1], got[2] }, { 5, "before", "" }, "a blank line is replaced")
+  assert_eq(run({ "x,y" }, "csv", { 1, 0 }, "MasuNew 1x2", { "1", "<Tab>", "2", "<CR>", ":wq<CR>" }), { "x,y", "1,2" })
+  assert_eq(run({ "x" }, "markdown", { 1, 0 }, "MasuNew 1x2 tsv", { "1", "<Tab>", "2", "<CR>", ":wq<CR>" }), { "x", "1\t2" })
+
+  -- A saved value that grows into a table, then saved twice
+  got = run({ "t" }, "markdown", { 1, 0 }, "MasuNew", { "1", "<CR>", ":w<CR>", "go", "cw", "2", "<CR>", ":w<CR>", "cw", "3", "<CR>", ":wq<CR>" })
+  assert_eq({ #got, got[1], got[2] }, { 4, "t", "" })
+  assert_eq(parser.parse_markdown(vim.list_slice(got, 3, 4)).rows, { { "1", "3" } })
+
+  -- :MasuOpen without a table
+  for _, ft in ipairs({ "markdown", "lua" }) do
+    local prose = { "some  text here", "more   words" }
+    assert_eq(run(prose, ft, { 2, 3 }, "MasuOpen", { "7", "<CR>", ":wq<CR>" }), { "some  text here", "more7   words" })
+  end
+  assert_eq(run({ "a b", "c d" }, "text", { 1, 0 }, "MasuOpen", { "cw", "X", "<CR>", ":wq<CR>" }), { "X b", "c d" })
+end)
+
 test("<CR> confirms and goes to the cell below", function()
   with_child({ "a\tb", "1\t2", "3\t4" }, vim.empty_dict(), function(keys, lua)
     local state = "return { vim.fn.mode(), vim.bo.filetype, S.state.cursor.r, S.state.cursor.c }"

@@ -1098,7 +1098,7 @@ function Session:time_travel(from, to, label)
     state_mod.restore(st, entry.snap)
     self.snap = entry.snap
     st.cursor = { r = entry.r, c = entry.c }
-    st.modified = self.snap ~= self.saved_snap
+    st.modified = self.snap ~= self.saved_snap or st.output_format ~= st.format
   end
   self:clear_selection_mode()
 end
@@ -1355,9 +1355,28 @@ function Session:save(target_format)
   then
     return false
   end
-  st.start_line, st.end_line = first, last
-
   engine.recalculate(st)
+  if st.new and st.nrows == 1 and st.ncols == 1 then
+    return self:save_value(first, last)
+  end
+
+  -- A new table goes below the cursor line, or in its place if that is blank.
+  -- Markdown needs blank lines between a table and the text around it.
+  local above, below = {}, {}
+  if st.new then
+    if st.new.line:find("%S") then
+      above = out_fmt == "markdown" and { st.new.line, "" } or { st.new.line }
+    elseif out_fmt == "markdown" and first > 1 then
+      local previous = vim.api.nvim_buf_get_lines(st.src_buf, first - 2, first - 1, false)[1]
+      above = previous:find("%S") and { "" } or {}
+    end
+    local next_line = vim.api.nvim_buf_get_lines(st.src_buf, last, last + 1, false)[1]
+    if out_fmt == "markdown" and next_line and next_line:find("%S") then
+      below = { "" }
+    end
+  end
+  st.start_line, st.end_line = first + #above, last
+
   local rendered_rows = state_mod.get_rendered_rows(st)
   local meta = state_mod.export_metadata(st)
 
@@ -1398,13 +1417,37 @@ function Session:save(target_format)
     state_mod.set_tsv_cache(st.src_buf, st.start_line, st.is_full_buffer, meta)
   end
 
-  vim.api.nvim_buf_set_lines(st.src_buf, st.start_line - 1, st.end_line, false, out_lines)
+  local text = vim.list_extend(vim.list_extend(above, out_lines), below)
+  vim.api.nvim_buf_set_lines(st.src_buf, first - 1, last, false, text)
+  st.new = nil
   st.format = out_fmt
   st.output_format = out_fmt
   self:track_source(st.start_line, st.start_line + #out_lines - 1)
+  return self:finish_save()
+end
 
+--- Save a new sheet that has a single cell: insert its value as text at the cursor. Saving again
+--- replaces it, and adding cells later still turns it into a table.
+---@param first number
+---@param last number
+---@return boolean ok
+function Session:save_value(first, last)
+  local st = self.state
+  local value = st.cells[1][1].rendered or ""
+  local before = st.new.line:sub(1, st.new.col) .. value
+  vim.api.nvim_buf_set_lines(st.src_buf, first - 1, last, false, { before .. st.new.line:sub(st.new.col + 1) })
+  self:track_source(first, first)
+  if value ~= "" and vim.api.nvim_win_is_valid(st.src_win) and vim.api.nvim_win_get_buf(st.src_win) == st.src_buf then
+    vim.api.nvim_win_set_cursor(st.src_win, { first, #before - 1 })
+  end
+  return self:finish_save()
+end
+
+--- Write the file and update the modified state.
+---@return boolean ok
+function Session:finish_save()
   local ok = self:write_source_file()
-  st.modified = not ok
+  self.state.modified = not ok
   self:render()
   self.saved_snap = ok and self.snap or nil
   return ok
@@ -1557,11 +1600,6 @@ function Session:setup_keymaps()
   change("g%", function() self:toggle_percent() end, "Toggle percent")
   change("g0", function() self:reset_format() end, "Reset number format")
 
-  map("ZZ", function()
-    if self:save() then
-      self:close()
-    end
-  end, "Save and quit (same as :wq)")
   map("g?", function() self:show_help() end, "Show this help")
 end
 

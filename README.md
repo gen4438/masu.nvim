@@ -28,10 +28,19 @@ Open a Markdown table, TSV, CSV, or space-delimited table in a temporary spreads
 ```lua
 {
   "gen4438/masu.nvim",
-  cmd = "MasuOpen",
+  cmd = { "MasuOpen", "MasuNew" },
   opts = {}, -- the defaults open the bottom half of the screen
 }
 ```
+
+## Creating a table
+
+`:MasuNew [{rows}x{cols}] [markdown|tsv|csv|space]` starts a new table at the cursor, ready to type into (1x1 by default; grow it with `go` and `o`). Nothing is inserted until you save.
+
+- **A single cell is inserted as plain text** right after the cursor, which makes it a calculator: `:MasuNew`, `=1280*1.1`, `<CR>`, `:wq` inserts `1408`.
+- **Anything larger becomes a table** below the cursor line (in its place if the line is blank). The format defaults to Markdown, or to the type of a CSV / TSV file.
+
+`:MasuOpen` does the same where there is no table, for example in the prose of a Markdown file. Only plain text, CSV and TSV buffers are opened as a whole; for other files, select the lines first.
 
 ## Configuration
 
@@ -134,7 +143,7 @@ The `g` variants shift the rest of the row, the plain keys keep every other cell
 | | `g%` | Toggle percentage |
 | | `g0` | Reset number format |
 | Save / Exit | `:w` | Save to the source file |
-| | `:wq` / `:x` / `ZZ` | Save and close |
+| | `:wq` / `:x` / `ZZ` | Save and close (`ZZ` is Vim's own, so it follows your mappings) |
 | | `:q` / `:q!` | Close (`:q` refuses if there are unsaved changes) / discard changes |
 | | `:MasuFormat [markdown\|csv\|tsv\|space]` | Format written by the next `:w` (without argument: pick from a list) |
 
