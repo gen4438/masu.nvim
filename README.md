@@ -1,4 +1,10 @@
+<p align="center">
+  <img src="assets/logo-wordmark.svg" alt="masu.nvim logo" width="480">
+</p>
+
 # masu.nvim
+
+*masu* (マス) is Japanese for the squares that make up a grid.
 
 Pure Lua spreadsheet mode plugin for Neovim (0.10+, zero external dependencies).  
 Open a Markdown table, TSV, CSV, or space-delimited table in a temporary spreadsheet UI, apply Excel-like number formatting and formulas, and save the result back to the original file with `:w`.

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="masu.nvim">
+  <!-- A 5x5 sheet whose filled cells draw an M; the middle one is the active cell -->
+  <rect width="256" height="256" rx="48" fill="#1e1e2e"/>
+  <rect x="30" y="30" width="36" height="36" rx="5" fill="#a6e3a1"/>
+  <rect x="70" y="30" width="36" height="36" rx="5" fill="#313244"/>
+  <rect x="110" y="30" width="36" height="36" rx="5" fill="#313244"/>
+  <rect x="150" y="30" width="36" height="36" rx="5" fill="#313244"/>
+  <rect x="190" y="30" width="36" height="36" rx="5" fill="#a6e3a1"/>
+  <rect x="30" y="70" width="36" height="36" rx="5" fill="#a6e3a1"/>
+  <rect x="70" y="70" width="36" height="36" rx="5" fill="#a6e3a1"/>
+  <rect x="110" y="70" width="36" height="36" rx="5" fill="#313244"/>
+  <rect x="150" y="70" width="36" height="36" rx="5" fill="#a6e3a1"/>
+  <rect x="190" y="70" width="36" height="36" rx="5" fill="#a6e3a1"/>
+  <rect x="30" y="110" width="36" height="36" rx="5" fill="#a6e3a1"/>
+  <rect x="70" y="110" width="36" height="36" rx="5" fill="#313244"/>
+  <rect x="110" y="110" width="36" height="36" rx="5" fill="#fab387"/>
+  <rect x="150" y="110" width="36" height="36" rx="5" fill="#313244"/>
+  <rect x="190" y="110" width="36" height="36" rx="5" fill="#a6e3a1"/>
+  <rect x="30" y="150" width="36" height="36" rx="5" fill="#a6e3a1"/>
+  <rect x="70" y="150" width="36" height="36" rx="5" fill="#313244"/>
+  <rect x="110" y="150" width="36" height="36" rx="5" fill="#313244"/>
+  <rect x="150" y="150" width="36" height="36" rx="5" fill="#313244"/>
+  <rect x="190" y="150" width="36" height="36" rx="5" fill="#a6e3a1"/>
+  <rect x="30" y="190" width="36" height="36" rx="5" fill="#a6e3a1"/>
+  <rect x="70" y="190" width="36" height="36" rx="5" fill="#313244"/>
+  <rect x="110" y="190" width="36" height="36" rx="5" fill="#313244"/>
+  <rect x="150" y="190" width="36" height="36" rx="5" fill="#313244"/>
+  <rect x="190" y="190" width="36" height="36" rx="5" fill="#a6e3a1"/>
+  <rect x="137" y="137" width="16" height="16" rx="4" fill="#fab387" stroke="#1e1e2e" stroke-width="4"/>
+</svg>
