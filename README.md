@@ -9,6 +9,8 @@
 Pure Lua spreadsheet mode plugin for Neovim (0.10+, zero external dependencies).  
 Open a Markdown table, TSV, CSV, or space-delimited table in a temporary spreadsheet UI, apply Excel-like number formatting and formulas, and save the result back to the original file with `:w`.
 
+![Opening a Markdown table, filling it with formulas, and saving it back](assets/demo.gif)
+
 ## Features
 
 - **Markdown / TSV / CSV / Space-delimited support**:
@@ -311,3 +313,11 @@ Names are upper case here; formulas accept any case.
 ```bash
 nvim --headless -u NONE --cmd "set rtp+=." -l tests/run_tests.lua
 ```
+
+## Recording the demo
+
+```bash
+uv run scripts/demo/record.py
+```
+
+Rewrites `assets/demo.gif` by driving Neovim in tmux. The keys and timings are in `scenario()` in [`scripts/demo/record.py`](scripts/demo/record.py); use `--font` / `--font-bold` if you don't have Hack Nerd Font Mono.
