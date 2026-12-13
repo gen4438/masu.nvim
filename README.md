@@ -165,15 +165,17 @@ Press `g?` to show this list inside Neovim. **A cell is a word, a run of non-emp
 | Key | Moves to | After an operator (`y`, `d`, `c`, `>`, ...) |
 |---|---|---|
 | `h` / `l` | Left / right cell | Cells before / from the cursor |
-| `w`, `e` / `b` | Next / previous cell, continuing on the next / previous row | Cells from / before the cursor (stays in the row) |
+| `w`, `e`, `<Tab>` / `b`, `<S-Tab>` | Next / previous cell, continuing on the next / previous row | Cells from / before the cursor (stays in the row) |
 | `W` / `B` / `E` | Next / previous start, or end, of a run of non-empty cells | `dW` up to the next run, `dE` to the end of the run, `dB` back to its start (stays in the row) |
 | `0`, `^` / `$` | First / last column | Cells up to there |
-| `j` / `k` | Row below / above | Whole rows |
+| `j`, `<CR>` / `k` | Row below / above | Whole rows |
 | `gg` / `G` / `{n}G` | First / last / nth row | Whole rows up to there |
 | `iw`, `aw` | - | The cell |
 | `iW` / `aW` | - | The run of non-empty cells around the cursor / including the empty cells next to it |
 | `ip` / `ap` | - | The run of non-empty rows around the cursor / including the empty rows next to it |
 | `/`, `n`, `<C-d>`, mouse, ... | Nearest cell | Works within a row, or for whole rows |
+
+Most terminals send `<C-i>` as `<Tab>`, so in the sheet `<C-i>` usually moves to the next cell instead of through the jump list.
 
 ### Operators
 
@@ -222,7 +224,7 @@ Confirm with `<CR>`. It is one undo step, and `.` repeats it on the same number 
 | | `gv` | Select the previous area again, e.g. after `>` or `c` (while selecting: exchange the two areas) |
 | | `o` (while selecting) | Swap selection anchor and cursor |
 | | `<Esc>` | Clear selection |
-| Edit | `i` / `a` / `<CR>` | Edit cell (type `=` first for a formula) |
+| Edit | `i` / `a` | Edit cell (type `=` first for a formula) |
 | | `gi` / `ga` | **Insert** a cell at / after the cursor and shift the rest of the row to the right (adds a column if the row is full) |
 | | `A` | Enter text right of the last non-empty cell of the row (adds a column if the row is full, which stays even when confirmed empty) |
 | | `I` | Edit the first cell of the row, with the cursor at its start |

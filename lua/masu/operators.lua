@@ -168,7 +168,7 @@ M.MOTIONS = {
     to = function(st, n) return st.cursor.r, st.cursor.c - n end },
   { keys = { "l", "<Right>" }, desc = "Right", range = RANGES.forward,
     to = function(st, n) return st.cursor.r, st.cursor.c + n end },
-  { keys = { "j", "<Down>" }, desc = "Down", to = function(st, n) return st.cursor.r + n, st.cursor.c end,
+  { keys = { "j", "<Down>", "<CR>" }, desc = "Down", to = function(st, n) return st.cursor.r + n, st.cursor.c end,
     range = function(st, n)
       return st.cursor.r < st.nrows and row_range(st, st.cursor.r, st.cursor.r + n) or nil
     end },
@@ -176,9 +176,9 @@ M.MOTIONS = {
     range = function(st, n)
       return st.cursor.r > 1 and row_range(st, st.cursor.r, st.cursor.r - n) or nil
     end },
-  { keys = { "w", "e" }, desc = "Next cell (continues on the next row)", range = RANGES.forward,
+  { keys = { "w", "e", "<Tab>" }, desc = "Next cell (continues on the next row)", range = RANGES.forward,
     to = function(st, n) return step(st, n) end },
-  { keys = { "b" }, desc = "Previous cell (continues on the previous row)", range = RANGES.backward,
+  { keys = { "b", "<S-Tab>" }, desc = "Previous cell (continues on the previous row)", range = RANGES.backward,
     to = function(st, n) return step(st, -n) end },
   { keys = { "W" }, desc = "Next run of non-empty cells", range = RANGES.word,
     to = function(st, n) return seek(st, n, 1, is_word_start) end },

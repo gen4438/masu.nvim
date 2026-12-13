@@ -979,6 +979,27 @@ test("Cell editor: function and range completion, auto-closed parens, Tab moves 
   end)
 end)
 
+test("<Tab>, <S-Tab> and <CR> move the cursor without editing", function()
+  with_child(SHEET, vim.empty_dict(), function(keys, lua)
+    local where = "return { S.state.cursor.r, S.state.cursor.c, vim.bo.filetype, S.state.modified }"
+    keys("<Tab>")
+    assert_eq(lua(where), { 1, 2, "masu", false })
+    keys("3<Tab>")
+    assert_eq(lua(where), { 2, 1, "masu", false }, "continues on the next row")
+    keys("<S-Tab>")
+    assert_eq(lua(where), { 1, 4, "masu", false }, "and back")
+    keys("<CR>")
+    assert_eq(lua(where), { 2, 4, "masu", false }, "<CR> stays in the column")
+    keys("9<CR>", "<CR>", "<Tab>")
+    assert_eq(lua(where), { 4, 4, "masu", false }, "stops at the last cell")
+    keys("gg", "0", "v", "<Tab>", "<CR>")
+    assert_eq(lua("return { S.state.selection_mode, S.state.anchor, S.state.cursor }"),
+      { "cell", { r = 1, c = 1 }, { r = 2, c = 2 } }, "extends a selection")
+    keys("<Esc>", "i", "x", "<CR>", "<Tab>")
+    assert_eq(lua(where), { 3, 3, "masu", true }, "moves on after confirming an edit")
+  end)
+end)
+
 test("Longer global mappings and which-key triggers do not swallow y / p", function()
   with_child(SHEET, vim.empty_dict(), function(keys, lua)
     lua([[

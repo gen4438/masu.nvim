@@ -1633,10 +1633,6 @@ function Session:setup_keymaps()
     })
   end
 
-  local function edit(opts)
-    return function() self:edit_cell(opts) end
-  end
-
   --- Map a change that `.` can repeat
   local function change(lhs, fn, desc)
     map(lhs, function()
@@ -1691,7 +1687,6 @@ function Session:setup_keymaps()
       self:edit_first()
     end
   end, "Edit the first cell of the row from its start / insert in every selected cell")
-  map("<CR>", edit(), "Edit cell")
   map("o", function()
     if self.state.selection_mode == "none" then
       self:set_repeat(function() self:insert_row_below() end)
