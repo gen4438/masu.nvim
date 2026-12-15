@@ -182,6 +182,7 @@ Most terminals send `<C-i>` as `<Tab>`, so in the sheet `<C-i>` usually moves to
 | Key | Action |
 |---|---|
 | `y{motion}` | Copy: `yw` cell, `yy` row, `y$`, `yj`, `yG`, ... |
+| `gy{motion}` | Copy the **reference** instead of the contents, for use in a formula: `gyw` copies `C2`, a selection `C2:C4`, `gyy` the row, `gV` `gy` the column (with its header). Insert it in the cell editor with `<C-r>"`, or `p` in normal mode |
 | `d{motion}` | Delete: `dw` empties the cell, `dd` removes the row, `d$`, `dj`, ... |
 | `gd{motion}` | Delete and close the gap: `gdw` moves the cells on the right one to the left, `gdd` = `dd`. With a column selection (`gV` `gd`) the columns are removed |
 | `>{motion}` / `<{motion}` | More / fewer decimal places: `>w` cell, `>>` all numbers in the row, `>j`, ... In a selection `>` / `<`, with a count for several places (`2>`) |
@@ -230,6 +231,7 @@ Confirm with `<CR>`. It is one undo step, and `.` repeats it on the same number 
 | | `I` | Edit the first cell of the row, with the cursor at its start |
 | | `o` / `O` | Insert empty row below / above |
 | | `go` / `gO` | Insert empty column to the right / left (`$go`: at the right end, `3go`: three columns) |
+| | `dd` / `gV` `gd` | Remove the row / column (`gV` `d` only empties the column) |
 | Paste | `p` | Copied rows: insert as **new rows** below. Cells: paste **over** cells, from the cursor to the right |
 | | `P` | Copied rows: insert as **new rows** above. Cells: paste **over** cells to the left, the last one at the cursor |
 | | `p` (while selecting) | Overwrite / fill the selection (e.g. `yy`, then `V` `p` on another row) |
@@ -263,6 +265,10 @@ Edit a cell and type `=`: a popup lists the available functions with their argum
 |---|---|
 | `<Tab>` / `<CR>` | Accept the completion while the popup is open |
 | `<C-n>` / `<C-p>` | Select next / previous candidate |
+| Arrow keys | After `=`, an operator, `(`, `,` or `:`: enter a reference by moving to the cell. Press again to move on, type to continue the formula. Elsewhere they move the cursor (or select in the popup) |
+| `v` (after an arrow key) | Extend that reference to a range with the arrow keys; `v` again stops. `o` moves the other end |
+| `h` `j` `k` `l` `w` `b` `W` `0` `$` `gg` `G` `3G` ... (after an arrow key) | The motions of the sheet, with counts, until you type on with an operator, `,`, `)`, ... (`^` is the power operator here) |
+| `<S-Arrow>` | Extend to a range without `v`, if your terminal passes these keys on |
 | `<CR>` | Confirm and go to the cell below (missing `)` are added) |
 | `<S-CR>` / `<C-CR>` / `<C-j>` | Line break in the cell |
 | `<Tab>` / `<S-Tab>` | Confirm and edit the next / previous cell, staying in the same mode |
@@ -283,7 +289,7 @@ A line break is shown as such in the sheet and stored as the two characters `\n`
 
 `<S-CR>` and `<C-CR>` only reach Neovim in terminals that support extended keys (see the note on `<S-Space>`); otherwise they act as `<CR>`. `<C-j>` works everywhere.
 
-For example, `i` `=su` `<Tab>` `<Tab>` `<CR>` below a column of numbers enters `=SUM(B2:B5)`.
+For example, `i` `=su` `<Tab>` `<Tab>` `<CR>` below a column of numbers enters `=SUM(B2:B5)`. To pick the cells yourself: `=` `<Left>` `<Left>` `*` `<Left>` in `D2` enters `=B2*C2`, and `=SUM(` `<Up>` `v` `<Up>` `<Up>` in `C5` enters `=SUM(C2:C4)`.
 
 ### Adding a function
 

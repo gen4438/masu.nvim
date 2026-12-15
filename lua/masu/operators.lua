@@ -262,6 +262,8 @@ M.OPERATORS = {
   ["g<C-a>"] = { desc = "Increase by 1, 2, 3, ... over the selection", immediate = true, run = increment(1, true) },
   ["g<C-x>"] = { desc = "Decrease by 1, 2, 3, ... over the selection", immediate = true, run = increment(-1, true) },
   y = { desc = "Copy", run = function(s, range, register) s:yank_range(range, register) end },
+  gy = { desc = "Copy the reference (C2:C4)", row_key = "y",
+    run = function(s, range, register) s:yank_reference(range, register) end },
   d = { desc = "Delete", run = function(s, range, register) s:delete_range(range, register) end },
   gd = { desc = "Delete and close the gap", row_key = "d",
     run = function(s, range, register) s:delete_range(range, register, true) end },
@@ -348,7 +350,7 @@ function M.run(s, key, range, register, again, count)
   if not range then
     return
   end
-  if key ~= "y" then
+  if key ~= "y" and key ~= "gy" then
     local h, w = range.r2 - range.r1, range.c2 - range.c1
     again = again
       or function(st)

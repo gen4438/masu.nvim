@@ -55,6 +55,16 @@ function M.cell_ref(row, col)
   return M.col_to_letters(col) .. tostring(row)
 end
 
+--- "C2:C4", or "C2" for a single cell.
+---@return string
+function M.range_ref(r1, c1, r2, c2)
+  local ref = M.cell_ref(r1, c1)
+  if r1 == r2 and c1 == c2 then
+    return ref
+  end
+  return ref .. ":" .. M.cell_ref(r2, c2)
+end
+
 --- Parse A1-style cell reference into 1-based row, col.
 ---@param ref string
 ---@return number|nil, number|nil

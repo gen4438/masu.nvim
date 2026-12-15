@@ -7,6 +7,7 @@ local state_mod = require("masu.state")
 local M = {}
 
 local NS = vim.api.nvim_create_namespace("masu_ui")
+local REFERENCE_NS = vim.api.nvim_create_namespace("masu_reference")
 local UNDO_LIMIT = 200
 local HINTS = "i:edit  v/V:select  y/p:copy/paste  u:undo  :w save  :q quit  g?:help"
 local hl_initialized = false
@@ -22,6 +23,7 @@ local function ensure_highlights()
   hl_initialized = true
   vim.api.nvim_set_hl(0, "MasuSelection", { link = "Visual", default = true })
   vim.api.nvim_set_hl(0, "MasuActiveCell", { link = "CurSearch", default = true })
+  vim.api.nvim_set_hl(0, "MasuReference", { link = "Search", default = true })
   vim.api.nvim_set_hl(0, "MasuHeader", { link = "Title", default = true })
   vim.api.nvim_set_hl(0, "MasuBorder", { link = "FloatBorder", default = true })
   vim.api.nvim_set_hl(0, "MasuFormula", { link = "Function", default = true })
@@ -707,6 +709,42 @@ function Session:set_active_cell_value(value)
   self:render()
 end
 
+--- Highlight the cells that the cell editor points at, and scroll to (r, c). Without a range: undo both.
+---@param range masu.Range|nil
+---@param r number|nil
+---@param c number|nil
+---@return masu.Span|nil span of (r, c)
+function Session:show_reference(range, r, c)
+  if not (vim.api.nvim_buf_is_valid(self.buf) and vim.api.nvim_win_is_valid(self.win)) then
+    return nil
+  end
+  vim.api.nvim_buf_clear_namespace(self.buf, REFERENCE_NS, 0, -1)
+  if range then
+    self.view = self.view or vim.api.nvim_win_call(self.win, vim.fn.winsaveview)
+    for row = range.r1, range.r2 do
+      for col = range.c1, range.c2 do
+        for _, part in ipairs(self.cell_spans[row][col].parts) do
+          vim.api.nvim_buf_set_extmark(self.buf, REFERENCE_NS, part.line, part.start_col, {
+            end_col = part.end_col,
+            hl_group = "MasuReference",
+            priority = 50,
+          })
+        end
+      end
+    end
+    local span = self.cell_spans[r][c]
+    vim.api.nvim_win_set_cursor(self.win, { span.line + 1, span.start_col })
+    return span
+  elseif self.view then
+    -- The cursor has to be back on the active cell before the sheet is entered: see sync_cursor()
+    local view = self.view
+    self.view = nil
+    vim.api.nvim_win_call(self.win, function()
+      vim.fn.winrestview(view)
+    end)
+  end
+end
+
 --- Open the cell editor on the active cell.
 ---@param opts { blank?: boolean, title?: string, stay?: boolean, at_start?: boolean, normal_mode?: boolean, apply?: fun(value: string), again?: fun(value: string) }|nil
 function Session:edit_cell(opts)
@@ -728,6 +766,9 @@ function Session:edit_cell(opts)
     title = opts.title,
     at_start = opts.at_start,
     normal_mode = opts.normal_mode,
+    show_reference = function(...)
+      return self:show_reference(...)
+    end,
     on_submit = function(value, direction)
       if opts.apply then
         opts.apply(value)
@@ -865,6 +906,19 @@ local function echo(msg)
   vim.api.nvim_echo({ { "masu: " .. msg } }, false, {})
 end
 
+---@param register string
+---@param lines string[]
+---@param regtype "v"|"V"
+local function set_register(register, lines, regtype)
+  -- Like a native yank, also fill the unnamed register: write-only clipboard providers (OSC 52) read it back
+  if register == "+" or register == "*" then
+    vim.fn.setreg('"', lines, regtype)
+  end
+  if not pcall(vim.fn.setreg, register, lines, regtype) then
+    vim.fn.setreg('"', lines, regtype)
+  end
+end
+
 --- Copy a block of cells to the clipboard (keeps formulas/formats) and to a register (as TSV).
 ---@param kind "cell"|"row"|"col"
 ---@param r1 number
@@ -885,16 +939,9 @@ function Session:copy_block(kind, r1, c1, r2, c2, register)
     text[#text + 1] = trow
   end
 
-  local reg = register or vim.v.register
   local regtype = (kind == "row" or r2 > r1) and "V" or "v"
   local lines = parser.serialize_tsv(text)
-  -- Like a native yank, also fill the unnamed register: write-only clipboard providers (OSC 52) read it back
-  if reg == "+" or reg == "*" then
-    vim.fn.setreg('"', lines, regtype)
-  end
-  if not pcall(vim.fn.setreg, reg, lines, regtype) then
-    vim.fn.setreg('"', lines, regtype)
-  end
+  set_register(register or vim.v.register, lines, regtype)
   clipboard = {
     kind = kind,
     r = r1,
@@ -913,6 +960,16 @@ function Session:yank_range(range, register)
   self:copy_block(range.rows and "row" or range.cols and "col" or "cell", range.r1, range.c1, range.r2, range.c2, register)
   self:finish_range(range)
   echo(string.format("copied %s:%s", parser.cell_ref(range.r1, range.c1), parser.cell_ref(range.r2, range.c2)))
+end
+
+--- Operator `gy`: copy the reference instead of the contents, to put into a formula.
+---@param range masu.Range
+---@param register string
+function Session:yank_reference(range, register)
+  local ref = parser.range_ref(range.r1, range.c1, range.r2, range.c2)
+  set_register(register, { ref }, "v")
+  self:finish_range(range)
+  echo("copied the reference " .. ref)
 end
 
 --- Operator `d`: rows are removed, cells are emptied (the table keeps its shape).

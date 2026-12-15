@@ -1,5 +1,6 @@
 -- Cell editor with built-in formula completion and signature hints.
 local engine = require("masu.engine")
+local operators = require("masu.operators")
 local parser = require("masu.parser")
 
 local M = {}
@@ -139,6 +140,15 @@ function M.cycle_absolute(text, col)
   end
 end
 
+--- Whether a reference can be entered at the cursor of a formula, so that the arrow keys point at
+--- cells (Excel's point mode). Elsewhere, including before existing text, they move the cursor.
+---@param before string
+---@param after string
+---@return boolean
+function M.can_point(before, after)
+  return before:sub(1, 1) == "=" and before:find("[=(,:+*/^-]%s*$") ~= nil and after:find("^%s*[^%s),]") == nil
+end
+
 ---@param before string
 ---@return string
 local function hint(before)
@@ -151,10 +161,12 @@ local function hint(before)
   return " <CR> ok  <S-CR> newline  <Tab> next  <C-t> $  <Esc> normal "
 end
 
+local POINT_HINT = " v range  <C-t> $  <CR> ok "
+local RANGE_HINT = " RANGE  o other end  v stop  <C-t> $  <CR> ok "
 local NORMAL_HINT = " NORMAL  <CR> / :wq ok   :q cancel   i insert "
 
 --- Open the editor over a cell. It starts in insert mode and behaves like a small Vim buffer.
----@param opts { win: number, line: number, col: number, r: number, c: number, state: MasuState, default: string, at_start?: boolean, normal_mode?: boolean, on_submit: fun(value: string, direction: 1|-1|"down"|nil): boolean|nil, on_close: fun(continue: boolean, inserting: boolean) }
+---@param opts { win: number, line: number, col: number, r: number, c: number, state: MasuState, default: string, at_start?: boolean, normal_mode?: boolean, show_reference: fun(range: masu.Range|nil, r: number|nil, c: number|nil): masu.Span|nil, on_submit: fun(value: string, direction: 1|-1|"down"|nil): boolean|nil, on_close: fun(continue: boolean, inserting: boolean) }
 function M.open(opts)
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
@@ -181,12 +193,8 @@ function M.open(opts)
   end
 
   local width = math.max(62, vim.fn.strdisplaywidth(opts.default) + 10)
-  local win = vim.api.nvim_open_win(buf, true, {
-    relative = "win",
-    win = opts.win,
-    bufpos = { opts.line, opts.col },
-    row = -1,
-    col = -1,
+  local home = { relative = "win", win = opts.win, bufpos = { opts.line, opts.col }, row = -1, col = -1 }
+  local win = vim.api.nvim_open_win(buf, true, vim.tbl_extend("error", home, {
     width = math.min(width, vim.o.columns - 4),
     height = vim.api.nvim_buf_line_count(buf),
     style = "minimal",
@@ -194,7 +202,7 @@ function M.open(opts)
     title = " " .. (opts.title or parser.cell_ref(opts.r, opts.c)) .. " ",
     footer = hint(opts.default),
     zindex = 60,
-  })
+  }))
   vim.wo[win].winbar = ""
   vim.wo[win].wrap = false
 
@@ -224,6 +232,172 @@ function M.open(opts)
     end
   end
 
+  -- The reference being entered with the arrow keys: the text and cursor it left behind (anything else
+  -- means that the user went on typing), where it starts, the cell, and the other end of the range
+  ---@type { text: string, col: number, start: number, r: number, c: number, anchor: { r: number, c: number }, extending: boolean, single: boolean }|nil
+  local pointing
+  -- Letters, digits and "$" cannot sensibly follow a complete reference, so until the formula goes on
+  -- they are commands, as in the sheet
+  local point_keys = {} ---@type table<string, fun()>
+  local count = 0 -- typed before a motion
+
+  local function show_point_hint()
+    local text = pointing.extending and RANGE_HINT or POINT_HINT
+    vim.api.nvim_win_set_config(win, { footer = (count > 0 and " " .. count or "") .. text })
+  end
+
+  local function is_pointing()
+    return pointing ~= nil
+      and vim.api.nvim_get_current_line() == pointing.text
+      and vim.api.nvim_win_get_cursor(win)[2] == pointing.col
+  end
+
+  local function stop_pointing()
+    if pointing then
+      pointing = nil
+      count = 0
+      for lhs in pairs(point_keys) do
+        pcall(vim.keymap.del, "i", lhs, { buffer = buf })
+      end
+      opts.show_reference(nil)
+      if vim.api.nvim_win_is_valid(win) then
+        vim.api.nvim_win_set_config(win, home)
+      end
+    end
+  end
+
+  --- Move the editor out of the way if it covers the cell pointed at.
+  ---@param span masu.Span
+  ---@param upwards boolean The cell is not below the edited one
+  local function uncover(span, upwards)
+    vim.cmd.redraw() -- the sheet may have scrolled
+    local function screen(line, col)
+      return vim.fn.screenpos(opts.win, line + 1, col + 1)
+    end
+    local first, last = span.parts[1], span.parts[#span.parts]
+    local top, bottom = screen(first.line, first.start_col), screen(last.line, last.start_col).row
+    bottom = math.max(top.row, bottom)
+    local right = top.col + last.end_col - last.start_col
+    local pos = vim.api.nvim_win_get_position(win)
+    local height, width = vim.api.nvim_win_get_height(win) + 2, vim.api.nvim_win_get_width(win) + 2
+    if bottom <= pos[1] or top.row > pos[1] + height or right <= pos[2] or top.col > pos[2] + width then
+      return
+    end
+    local edited = screen(opts.line, opts.col).row
+    edited = edited > 0 and edited or top.row
+    local below = math.max(bottom, edited)
+    local above = math.min(top.row, edited) - 1 - height
+    local fits_below = below + height <= vim.o.lines - vim.o.cmdheight
+    local row = fits_below and (upwards or above < 0) and below or math.max(0, above)
+    vim.api.nvim_win_set_config(win, { relative = "editor", row = row, col = pos[2] })
+  end
+
+  --- Write the reference over the one being entered (`from`), with (r, c) as its active end.
+  local function set_reference(from, r, c, anchor)
+    local r1, c1, r2, c2 = math.min(r, anchor.r), math.min(c, anchor.c), math.max(r, anchor.r), math.max(c, anchor.c)
+    local ref = parser.range_ref(r1, c1, r2, c2)
+    if vim.fn.pumvisible() == 1 then
+      vim.fn.complete(vim.api.nvim_win_get_cursor(win)[2] + 1, {})
+    end
+    local pos = vim.api.nvim_win_get_cursor(win)
+    local text = vim.api.nvim_get_current_line()
+    local col = from.start + #ref
+    text = text:sub(1, from.start) .. ref .. text:sub(pos[2] + 1)
+    vim.api.nvim_set_current_line(text)
+    vim.api.nvim_win_set_cursor(win, { pos[1], col })
+    if not pointing then
+      for lhs, fn in pairs(point_keys) do
+        vim.keymap.set("i", lhs, function()
+          if is_pointing() then
+            fn()
+          else -- typed faster than the autocommands that end it
+            vim.api.nvim_feedkeys(lhs, "in", false)
+          end
+        end, { buffer = buf, nowait = true })
+      end
+    end
+    pointing = {
+      text = text, col = col, start = from.start, r = r, c = c,
+      anchor = anchor, extending = from.extending, single = from.single,
+    }
+    count = 0
+    show_point_hint()
+    uncover(opts.show_reference({ rows = false, r1 = r1, c1 = c1, r2 = r2, c2 = c2 }, r, c), r <= opts.r)
+  end
+
+  --- Enter a reference to the cell that a motion leads to, or move the one being entered.
+  ---@param motion table Entry of operators.MOTIONS
+  ---@param extend boolean Keep the other end, making it a range
+  ---@return boolean handled
+  local function point(motion, extend)
+    local pos = vim.api.nvim_win_get_cursor(win)
+    local text = vim.api.nvim_get_current_line()
+    local from = is_pointing() and pointing or nil
+    if not from then
+      stop_pointing() -- typed faster than the autocommands that end it
+      local before = text:sub(1, pos[2])
+      if not M.can_point(before, text:sub(pos[2] + 1)) then
+        return false
+      end
+      from = { start = pos[2], r = opts.r, c = opts.c, extending = false, single = false }
+      -- After "B2:" continue from B2, and leave that part as it was typed
+      local col, row = before:match("%f[%w$]%$?(%a+)%$?(%d+):%s*$")
+      if col then
+        from.r, from.c, from.single = tonumber(row), parser.letters_to_col(col), true
+      end
+    end
+    -- The sheet as seen from the cell pointed at
+    local st = setmetatable({ cursor = { r = from.r, c = from.c } }, { __index = opts.state })
+    local r, c = motion.to(st, math.max(1, count), count > 0)
+    r = math.max(1, math.min(st.nrows, r))
+    c = math.max(1, math.min(st.ncols, c))
+    if r == from.r and c == from.c then
+      count = 0
+      if pointing then
+        show_point_hint()
+      end
+      return true
+    end
+    set_reference(from, r, c, (extend or from.extending) and from.anchor or { r = r, c = c })
+    return true
+  end
+
+  local arrow_motions = {}
+  for _, motion in ipairs(operators.MOTIONS) do
+    for _, key in ipairs(motion.keys) do
+      if vim.tbl_contains({ "<Up>", "<Down>", "<Left>", "<Right>" }, key) then
+        arrow_motions[key] = motion
+      elseif key ~= "^" and key:sub(1, 1) ~= "<" then -- "^" is an operator; <CR> and <Tab> confirm
+        point_keys[key] = function()
+          point(motion, false)
+        end
+      end
+    end
+  end
+  local first_column = point_keys["0"]
+  for digit = 0, 9 do
+    point_keys[tostring(digit)] = function()
+      if digit == 0 and count == 0 then
+        first_column()
+      else
+        count = math.min(count * 10 + digit, 99999)
+        show_point_hint()
+      end
+    end
+  end
+  -- `v` and `o` as in a selection. After "B2:" the other end is already there as text
+  function point_keys.v()
+    if not pointing.single then
+      pointing.extending = not pointing.extending
+      show_point_hint()
+    end
+  end
+  function point_keys.o()
+    if not pointing.single then
+      set_reference(pointing, pointing.anchor.r, pointing.anchor.c, { r = pointing.r, c = pointing.c })
+    end
+  end
+
   local done = false
   ---@param submit boolean
   ---@param direction 1|-1|"down"|nil 1, -1: continue with the next / previous cell, in the same mode
@@ -232,6 +406,7 @@ function M.open(opts)
       return
     end
     done = true
+    stop_pointing()
     -- After :q the buffer is already gone, but then there is nothing to submit
     local value = submit and get_value()
     local inserting = vim.fn.mode():sub(1, 1) == "i"
@@ -251,6 +426,10 @@ function M.open(opts)
       return
     end
     fit_height()
+    if is_pointing() then
+      return -- no suggestions, so that <CR> and <Tab> confirm
+    end
+    stop_pointing()
     local before = vim.api.nvim_get_current_line():sub(1, vim.api.nvim_win_get_cursor(win)[2])
     vim.api.nvim_win_set_config(win, { footer = hint(before) })
     local start, items = M.candidates(before, opts.state, opts.r, opts.c)
@@ -262,6 +441,14 @@ function M.open(opts)
   end
 
   vim.api.nvim_create_autocmd({ "TextChangedI", "TextChangedP" }, { buffer = buf, callback = refresh })
+  vim.api.nvim_create_autocmd("CursorMovedI", {
+    buffer = buf,
+    callback = function()
+      if not is_pointing() then
+        stop_pointing()
+      end
+    end,
+  })
   vim.api.nvim_create_autocmd("TextChanged", { buffer = buf, callback = fit_height })
   vim.api.nvim_create_autocmd("InsertEnter", {
     buffer = buf,
@@ -272,6 +459,7 @@ function M.open(opts)
   vim.api.nvim_create_autocmd("InsertLeave", {
     buffer = buf,
     callback = function()
+      stop_pointing()
       if not done and vim.api.nvim_win_is_valid(win) then
         vim.api.nvim_win_set_config(win, { footer = NORMAL_HINT })
       end
@@ -304,6 +492,7 @@ function M.open(opts)
   vim.api.nvim_create_autocmd("WinLeave", {
     buffer = buf,
     callback = function()
+      stop_pointing()
       vim.schedule(function()
         finish(false)
       end)
@@ -334,6 +523,16 @@ function M.open(opts)
   imap("<C-n>", "<Down>")
   imap("<C-p>", "<Up>")
   imap("<S-Tab>", "<Up>", function() finish(true, -1) end)
+  for arrow, motion in pairs(arrow_motions) do
+    for _, lhs in ipairs({ arrow, "<S-" .. arrow:sub(2) }) do
+      vim.keymap.set("i", lhs, function()
+        local extend = lhs:sub(1, 3) == "<S-" and not (is_pointing() and pointing.single)
+        if not point(motion, extend) then
+          vim.api.nvim_feedkeys(vim.keycode(lhs), "in", false)
+        end
+      end, { buffer = buf, nowait = true })
+    end
+  end
   local function cycle_reference()
     local pos = vim.api.nvim_win_get_cursor(win)
     local text, col = M.cycle_absolute(vim.api.nvim_get_current_line(), pos[2])

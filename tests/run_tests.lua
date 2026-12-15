@@ -1072,6 +1072,145 @@ test("Absolute references: evaluation, copy, row shifts, and <C-t> / <F4>", func
   end)
 end)
 
+test("Pointing at cells with the arrow keys while entering a formula", function()
+  local can = require("masu.editor").can_point
+  for _, c in ipairs({ { "=", "" }, { "=SUM(", ")" }, { "=B2 * ", " " }, { "=SUM(B2, ", ")" }, { "=SUM(B2:", "" } }) do
+    assert_eq(can(c[1], c[2]), true, c[1])
+  end
+  for _, c in ipairs({ { "", "" }, { "a-", "" }, { "=B2", "" }, { "=SU", "" }, { "=B2*", "C2" }, { "=", "B2" }, { "=5%", "" } }) do
+    assert_eq(can(c[1], c[2]), false, c[1] .. "|" .. c[2])
+  end
+
+  with_child(SHEET, vim.empty_dict(), function(keys, lua)
+    local line = "return { vim.api.nvim_get_current_line(), vim.fn.mode(), vim.fn.pumvisible() }"
+    local marks = "return #vim.api.nvim_buf_get_extmarks(S.buf, vim.api.nvim_create_namespace('masu_reference'), 0, -1, {})"
+    keys("j", "$", "i", "=", "<Left>")
+    assert_eq(lua(line), { "=C2", "i", 0 })
+    assert_eq(lua(marks), 1)
+    keys("<Left>")
+    assert_eq(lua(line), { "=B2", "i", 0 }, "the next arrow moves the reference")
+    keys("*")
+    assert_eq(lua(marks), 0, "typing ends it")
+    keys("<Left>", "<CR>")
+    assert_eq(lua("return { S.state.cells[2][4].formula, rows()[2][4], S.state.cursor }"),
+      { "=B2*C2", "20", { r = 3, c = 4 } })
+
+    -- Ranges; <CR> confirms instead of accepting a suggestion, and closes the parenthesis
+    keys("G", "h", "i", "<C-u>", "=SUM(", "<Up>", "<S-Up>")
+    assert_eq(lua(line), { "=SUM(C2:C3", "i", 0 })
+    assert_eq(lua(marks), 2)
+    keys("<S-Left>")
+    assert_eq(lua(line)[1], "=SUM(B2:C3")
+    keys("<Left>")
+    assert_eq(lua(line)[1], "=SUM(A2", "without <S-> it is a single cell again")
+    keys("<Right>", ":", "<Down>", "<S-Down>")
+    assert_eq(lua(line)[1], "=SUM(B2:B4", "continues from the start of the range")
+    keys("<CR>")
+    assert_eq(lua("return { S.state.cells[4][3].formula, rows()[4][3] }"), { "=SUM(B2:B4)", "60" })
+
+    -- `v` extends, `o` swaps the ends, hjkl move; all only until the formula goes on
+    keys("G", "0", "2l", "i", "<C-u>", "=SUM(", "<Up>", "v", "k")
+    assert_eq(lua(line), { "=SUM(C2:C3", "i", 0 })
+    keys("o", "h")
+    assert_eq(lua(line)[1], "=SUM(B2:C3", "o: continues from the other end")
+    keys("<Up>")
+    assert_eq(lua(line)[1], "=SUM(B2:C2")
+    keys("v", "l")
+    assert_eq(lua(line)[1], "=SUM(C2", "v again: a single cell")
+    keys(",", "v", "o", "h", "j", "k", "l")
+    assert_eq(lua(line)[1], "=SUM(C2,vohjkl", "letters are text again")
+    keys("<C-u>", "=", "<Up>", "*vh")
+    assert_eq(lua(line)[1], "=C3*vh", "also when typed at once")
+    -- The sheet's motions and counts
+    for _, case in ipairs({
+      { { "v", "gg" }, "=C1:C3" }, { { "v", "G" }, "=C3:C4" }, { { "v", "0" }, "=A3:C3" }, { { "v", "$" }, "=C3:D3" },
+      { { "gg", "0", "v", "G", "$" }, "=A1:D4" }, { { "2G" }, "=C2" }, { { "v", "2k" }, "=C1:C3" }, { { "10h" }, "=A3" },
+      { { "b", "v", "w" }, "=B3:C3" }, { { "B" }, "=A3" }, { { "^2" }, "=C3^2" }, { { "+10" }, "=C3+10" },
+      { { "2", "*3" }, "=C3*3" },
+    }) do
+      keys("<C-u>", "=", "<Up>")
+      keys(unpack(case[1]))
+      assert_eq(lua(line)[1], case[2], table.concat(case[1], " "))
+    end
+    keys("<C-u>", "=B2:", "<Down>", "v", "o", "j")
+    assert_eq(lua(line)[1], "=B2:B4")
+    keys("<Esc>", ":q<CR>")
+
+    -- <C-t> applies to the reference just entered
+    keys("gg", "j", "$", "i", "<C-u>", "=", "<Left>", "<C-t>", "+1", "<CR>")
+    assert_eq(lua("return S.state.cells[2][4].formula"), "=$C$2+1")
+
+    -- Elsewhere the arrows move the cursor, also when that is a place for a reference
+    keys("gg", "j", "$", "i", "<C-u>", "=B2*C2", "<Left>", "<Left>", "<Left>", "1")
+    assert_eq(lua(line)[1], "=B21*C2")
+    keys("<C-e>", "<Esc>", ":q<CR>", "j", "0", "i", "x-", "<Left>", "y", "<CR>")
+    assert_eq(lua("return rows()[3][1]"), "bxy-")
+
+    -- Cancelling leaves the sheet's cursor on its cell
+    for _, cancel in ipairs({ { "<Esc>", ":q<CR>" }, { "<C-o>:q<CR>" } }) do
+      keys("gg", "$", "i", "<C-u>", "=", "<Down>", "<Down>", "<Left>")
+      assert_eq(lua(line)[1], "=C3")
+      keys(unpack(cancel))
+      assert_eq(lua("return { vim.bo.filetype, S.state.cursor, rows()[1][4] }"), { "masu", { r = 1, c = 4 }, "total" })
+      assert_eq(lua(marks), 0)
+      keys("<Esc>")
+    end
+
+    -- The editor never covers the cell pointed at, and returns afterwards
+    local covered = [[
+      vim.cmd.redraw()
+      local w = vim.api.nvim_get_current_win()
+      local pos, ns = vim.api.nvim_win_get_position(w), vim.api.nvim_create_namespace("masu_reference")
+      local m = vim.api.nvim_buf_get_extmarks(S.buf, ns, 0, -1, {})[1]
+      local p = vim.fn.screenpos(S.win, m[2] + 1, m[3] + 1)
+      assert(p.row > 0, "scrolled into view")
+      return p.row > pos[1] and p.row <= pos[1] + vim.api.nvim_win_get_height(w) + 2
+        and p.col > pos[2] and p.col <= pos[2] + vim.api.nvim_win_get_width(w) + 2
+    ]]
+    for _ = 1, 30 do
+      lua("S:insert_row_below()")
+    end
+    for _, start in ipairs({ "gg", "3G", "15G", "G" }) do
+      keys(start, "0", "i", "<C-u>", "=")
+      local home = lua("vim.cmd.redraw() return vim.api.nvim_win_get_position(0)")
+      for _, k in ipairs({ "<Up>", "<Up>", "<Right>", "<Down>", "<Down>", "<Down>", "<Down>" }) do
+        keys(k)
+        if lua(line)[1] ~= "=" then
+          assert_eq(lua(covered), false, start .. " " .. k)
+        end
+      end
+      for _ = 1, 25 do
+        keys(start == "G" and "<Up>" or "<Down>")
+      end
+      assert_eq(lua(covered), false, start .. " after scrolling")
+      keys("+")
+      assert_eq(lua("vim.cmd.redraw() return vim.api.nvim_win_get_position(0)"), home, start .. " returns")
+      keys("<Esc>", ":q<CR>")
+    end
+  end)
+end)
+
+test("gy copies the reference", function()
+  with_child(SHEET, vim.empty_dict(), function(keys, lua)
+    local reg = "return { vim.fn.getreg('\"'), vim.fn.getregtype('\"') }"
+    keys("j", "x", "gyw")
+    assert_eq(lua(reg), { "A2", "v" })
+    keys("gyy")
+    assert_eq(lua(reg)[1], "A2:D2")
+    keys("l", "gyj")
+    assert_eq(lua(reg)[1], "A2:D3")
+    keys("gV", "gy")
+    assert_eq(lua(reg)[1], "B1:B4")
+    keys("2G", "v", "2j", '"a', "gy")
+    assert_eq(lua("return { vim.fn.getreg('a'), S.state.selection_mode, S.state.cursor }"),
+      { "B2:B4", "none", { r = 2, c = 2 } })
+    keys("G", "$", "i", "=SUM(", "<C-r>a", "<CR>")
+    assert_eq(lua("return { S.state.cells[4][4].formula, rows()[4][4] }"), { "=SUM(B2:B4)", "60" })
+    keys("gg", "gyw", ".")
+    assert_eq(lua("return S.state.cells[1][4].formula"), "=SUM(#REF!:B1)", "gy is not a change: . repeats the edit")
+  end)
+end)
+
 test("Cell editor is modal: <Esc>, operators, :w, :wq, :q, ZZ", function()
   with_child(SHEET, vim.empty_dict(), function(keys, lua)
     lua([[vim.o.timeoutlen = 5000; vim.keymap.set("i", "<Esc>[1;5B", "<C-Down>")]])
