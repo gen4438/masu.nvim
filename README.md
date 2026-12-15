@@ -252,7 +252,7 @@ Saving replaces the table in the source buffer as a single undo step **and write
 ### Copying
 
 - Formulas are copied with relative references: `=B2*C2` copied one row down becomes `=B3*C3`. Deleting and pasting (`dw`, `p`) keeps references as they are.
-- Use `$` to keep a reference fixed when copying: `$B$2` (both), `B$2` (row), `$B2` (column). Press `<F4>` while editing to switch between them.
+- Use `$` to keep a reference fixed when copying: `$B$2` (both), `B$2` (row), `$B2` (column). Press `<C-t>` while typing to switch between them (or `<F4>`, as in Excel).
 - Copied cells also go to the Vim register as TSV, and TSV text from other applications (such as Excel) can be pasted with `p`. The system clipboard is used when `clipboard=unnamedplus` is set, or with `"+y` / `"+p`.
 
 ### Entering formulas
@@ -266,7 +266,7 @@ Edit a cell and type `=`: a popup lists the available functions with their argum
 | `<CR>` | Confirm and go to the cell below (missing `)` are added) |
 | `<S-CR>` / `<C-CR>` / `<C-j>` | Line break in the cell |
 | `<Tab>` / `<S-Tab>` | Confirm and edit the next / previous cell, staying in the same mode |
-| `<F4>` | Cycle the reference at the cursor: `B2` → `$B$2` → `B$2` → `$B2` |
+| `<C-t>` / `<F4>` | Cycle the reference at the cursor: `B2` → `$B$2` → `B$2` → `$B2`. `<F4>` also works in normal mode |
 | `<Esc>` | Normal mode |
 
 The cell editor is a small Vim buffer, so normal mode motions and operators (`ciw`, `b`, `u`, `o` for a new line, ...) work. In normal mode:

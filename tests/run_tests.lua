@@ -1032,7 +1032,7 @@ test("Copy / paste works with a write-only OSC 52 clipboard and unnamedplus", fu
   end)
 end)
 
-test("Absolute references: evaluation, copy, row shifts, and F4", function()
+test("Absolute references: evaluation, copy, row shifts, and <C-t> / <F4>", function()
   local tr = state_mod.translate_formula
   assert_eq(tr("=B2*$E$1+$B2+B$2", 1, 1), "=C3*$E$1+$B3+C$2")
   assert_eq(tr("=SUM($B$2:B2)", 2, 0), "=SUM($B$2:B4)")
@@ -1060,6 +1060,15 @@ test("Absolute references: evaluation, copy, row shifts, and F4", function()
     assert_eq(lua("return { S.state.cells[2][4].formula, rows()[2][4] }"), { "=B2*$C$2", "20" })
     keys("yw", "j", "v", "j", "p")
     assert_eq(lua("return { S.state.cells[4][4].formula, rows()[3][4], rows()[4][4] }"), { "=B4*$C$2", "40", "60" })
+  end)
+  with_child(SHEET, vim.empty_dict(), function(keys, lua)
+    local line = "return { vim.api.nvim_get_current_line(), vim.fn.mode() }"
+    keys("j", "$", "i", "=B2*C2", "<C-t>")
+    assert_eq(lua(line), { "=B2*$C$2", "i" })
+    keys("<C-t>", "+1")
+    assert_eq(lua(line), { "=B2*C$2+1", "i" }, "typing continues after the reference")
+    keys("<C-u>", "=SUM(B", "<C-u>", "=SUM(B2:B3", "<C-t>", OK)
+    assert_eq(lua("return S.state.cells[2][4].formula"), "=SUM($B$2:$B$3)")
   end)
 end)
 

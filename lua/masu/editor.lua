@@ -148,7 +148,7 @@ local function hint(before)
       return string.format(" %s - %s ", f.signature, f.desc)
     end
   end
-  return " <CR> ok  <S-CR> newline  <Tab> next  <F4> $  <Esc> normal "
+  return " <CR> ok  <S-CR> newline  <Tab> next  <C-t> $  <Esc> normal "
 end
 
 local NORMAL_HINT = " NORMAL  <CR> / :wq ok   :q cancel   i insert "
@@ -334,12 +334,15 @@ function M.open(opts)
   imap("<C-n>", "<Down>")
   imap("<C-p>", "<Up>")
   imap("<S-Tab>", "<Up>", function() finish(true, -1) end)
-  vim.keymap.set({ "i", "n" }, "<F4>", function()
+  local function cycle_reference()
     local pos = vim.api.nvim_win_get_cursor(win)
     local text, col = M.cycle_absolute(vim.api.nvim_get_current_line(), pos[2])
     vim.api.nvim_set_current_line(text)
     vim.api.nvim_win_set_cursor(win, { pos[1], col })
-  end, { buffer = buf, nowait = true })
+  end
+  vim.keymap.set({ "i", "n" }, "<F4>", cycle_reference, { buffer = buf, nowait = true })
+  -- For terminals where <F4> is taken. Insert mode only: <C-t> is often mapped in normal mode
+  vim.keymap.set("i", "<C-t>", cycle_reference, { buffer = buf, nowait = true })
   -- Do not wait for longer global mappings that start with <Esc>
   vim.keymap.set("i", "<Esc>", "<Esc>", { buffer = buf, nowait = true })
   local function nmap(lhs, fn)
