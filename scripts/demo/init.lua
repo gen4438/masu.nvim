@@ -8,6 +8,7 @@ vim.o.shadafile = "NONE"
 vim.o.wrap = false
 vim.o.ruler = false
 vim.o.showcmd = false
+vim.o.statusline = "%<%f %h%w%m%r" -- the default one shows the host name over SSH
 vim.opt.shortmess:append("I")
 vim.opt.fillchars = { eob = " " }
 require("masu").setup({})
