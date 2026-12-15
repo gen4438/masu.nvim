@@ -74,7 +74,6 @@ def scenario(r):
     r.hold(400)
     r.type("g=", 250)
     r.hold(700)
-    r.type("gV", 250)
     r.type("g,", 250)
     r.hold(1100)
 

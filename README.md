@@ -63,7 +63,7 @@ Put the cursor on the table below and run `:MasuOpen`.
 | `.` `j` `.` | Repeat it for the next two rows, as `=B3*C3` and `=B4*C4` |
 | `j` `i` `=su` `<Tab>` `<Tab>` `<CR>` | Complete `SUM(`, then the range above: `=SUM(D2:D4)` |
 | `gV` `g=` | Select the column and align the decimals |
-| `gV` `g,` | Select the column and add thousands separators |
+| `g,` | Add thousands separators; the column is still selected |
 | `:wq` | Save and close |
 
 The table in the file becomes:
@@ -185,7 +185,7 @@ Most terminals send `<C-i>` as `<Tab>`, so in the sheet `<C-i>` usually moves to
 | `gy{motion}` | Copy the **reference** instead of the contents, for use in a formula: `gyw` copies `C2`, a selection `C2:C4`, `gyy` the row, `gV` `gy` the column (with its header). Insert it in the cell editor with `<C-r>"`, or `p` in normal mode |
 | `d{motion}` | Delete: `dw` empties the cell, `dd` removes the row, `d$`, `dj`, ... |
 | `gd{motion}` | Delete and close the gap: `gdw` moves the cells on the right one to the left, `gdd` = `dd`. With a column selection (`gV` `gd`) the columns are removed |
-| `>{motion}` / `<{motion}` | More / fewer decimal places: `>w` cell, `>>` all numbers in the row, `>j`, ... In a selection `>` / `<`, with a count for several places (`2>`) |
+| `>{motion}` / `<{motion}` | More / fewer decimal places: `>w` cell, `>>` all numbers in the row, `>j`, ... In a selection `>` / `<`, with a count for several places (`2>`); the selection stays, so `<` `<` `<` goes on |
 | `g={motion}` | Align decimal places to the longest one, per column: `gV` `g=` this column, `g=ip` the whole table, `g==` across the row |
 | `<C-a>` / `<C-x>` | Add / subtract 1, or the count, for the cell or every number in the selection. Text works too (`item 9` → `item 10`) |
 | `g<C-a>` / `g<C-x>` | In a selection: add 1, 2, 3, ... (turns a column of `0` into a sequence) |
@@ -222,7 +222,7 @@ Confirm with `<CR>`. It is one undo step, and `.` repeats it on the same number 
 | | `V` / `<S-Space>` | Select rows |
 | | `gV` / `<C-Space>` | Select columns |
 | | `iw` `iW` `ip` ... (while selecting) | Select a text object: `viW`, `vip`, ... (`ggVG` selects the entire table) |
-| | `gv` | Select the previous area again, e.g. after `>` or `c` (while selecting: exchange the two areas) |
+| | `gv` | Select the previous area again, e.g. after `y` or `c` (while selecting: exchange the two areas) |
 | | `o` (while selecting) | Swap selection anchor and cursor |
 | | `<Esc>` | Clear selection |
 | Edit | `i` / `a` | Edit cell (type `=` first for a formula) |
@@ -237,7 +237,7 @@ Confirm with `<CR>`. It is one undo step, and `.` repeats it on the same number 
 | | `p` (while selecting) | Overwrite / fill the selection (e.g. `yy`, then `V` `p` on another row) |
 | | `gp` / `gP` | Copied rows: same as `p` / `P`. Cells: **insert** after / at the cursor and shift the rest of the row to the right (`gdw` `gP` restores, `gdw` `gp` swaps two cells). Columns (`gV`): insert as new columns |
 | Undo | `u` / `<C-r>` | Undo / redo |
-| Number format | `g,` | Toggle thousands separator |
+| Number format | `g,` | Toggle thousands separator. Like `>`, `<` and `g=`, the keys in this group keep the selection, so that they can be combined and repeated (`<Esc>` ends it) |
 | | `g%` | Toggle percentage |
 | | `g0` | Reset number format |
 | Save / Exit | `:w` | Save to the source file |

@@ -236,10 +236,18 @@ local function current_rows(st, n)
   return row_range(st, st.cursor.r, st.cursor.r + n - 1)
 end
 
+--- Formats are adjusted step by step, so a selection stays for the next key.
+local function finish_format(s, range)
+  if s.state.selection_mode == "none" then
+    s:finish_range(range)
+  else
+    s:render()
+  end
+end
 local function decimals(sign)
   return function(s, range, _, count)
     s:adjust_decimals(sign * count, range)
-    s:finish_range(range)
+    finish_format(s, range)
   end
 end
 local function increment(sign, progressive)
@@ -249,13 +257,14 @@ local function increment(sign, progressive)
 end
 
 --- run(session, range, register, count): `count` is the amount, given before the key in a selection.
+--- keeps_selection: changes the format only; the selection stays, and `.` applies to it
 --- immediate: does not wait for a motion, acts on the cell (or the selection)
 M.OPERATORS = {
-  [">"] = { desc = "More decimals", run = decimals(1) },
-  ["<lt>"] = { desc = "Fewer decimals", run = decimals(-1) },
-  ["g="] = { desc = "Align decimals", row_key = "=", run = function(s, range)
+  [">"] = { desc = "More decimals", keeps_selection = true, run = decimals(1) },
+  ["<lt>"] = { desc = "Fewer decimals", keeps_selection = true, run = decimals(-1) },
+  ["g="] = { desc = "Align decimals", row_key = "=", keeps_selection = true, run = function(s, range)
     s:align_decimals(range)
-    s:finish_range(range)
+    finish_format(s, range)
   end },
   ["<C-a>"] = { desc = "Increase the number", immediate = true, run = increment(1) },
   ["<C-x>"] = { desc = "Decrease the number", immediate = true, run = increment(-1) },
@@ -361,8 +370,10 @@ function M.run(s, key, range, register, again, count)
         r.r2 = math.min(st.nrows, st.cursor.r + h)
         return r
       end
+    local keep = M.OPERATORS[key].keeps_selection
     s:set_repeat(function(value)
-      local target = again(s.state)
+      local selecting = keep and s.state.selection_mode ~= "none"
+      local target = selecting and M.selection_range(s.state) or again(s.state)
       if target and key == "c" then
         s:change_range(target, register, value)
       elseif target then

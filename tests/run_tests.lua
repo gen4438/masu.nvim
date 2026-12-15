@@ -1767,7 +1767,7 @@ end)
 
 test("> / < change decimals as operators; <C-a> / <C-x> change numbers", function()
   local sheet = { "n\tx\ty\tz", "a\t1.25\t2\t3", "b\t4\t5\t6", "c\t7\titem 9\t" }
-  local function check(keyseq, expected, undo_steps)
+  local function check(keyseq, expected, undo_steps, mode)
     with_child(sheet, vim.empty_dict(), function(keys, lua)
       lua("S:jump(2, 2)")
       for _, k in ipairs(keyseq) do
@@ -1776,7 +1776,7 @@ test("> / < change decimals as operators; <C-a> / <C-x> change numbers", functio
       local got = lua([[return {
         table.concat(vim.tbl_map(function(r) return table.concat(r, ",") end, vim.list_slice(rows(), 2)), "/"),
         #S.undo_stack, S.state.selection_mode }]])
-      assert_eq(got, { expected, undo_steps or 1, "none" }, table.concat(keyseq))
+      assert_eq(got, { expected, undo_steps or 1, mode or "none" }, table.concat(keyseq))
     end)
   end
   check({ ">w" }, "a,1.250,2,3/b,4,5,6/c,7,item 9,")
@@ -1785,11 +1785,15 @@ test("> / < change decimals as operators; <C-a> / <C-x> change numbers", functio
   check({ "2>>" }, "a,1.250,2.0,3.0/b,4.0,5.0,6.0/c,7,item 9,")
   check({ "<lt><lt>", "." }, "a,1,2,3/b,4,5,6/c,7,item 9,", 2)
   check({ ">$" }, "a,1.250,2.0,3.0/b,4,5,6/c,7,item 9,")
-  check({ "jvl", ">" }, "a,1.25,2,3/b,4.0,5.0,6/c,7,item 9,")
-  check({ "jvl", "2>" }, "a,1.25,2,3/b,4.00,5.00,6/c,7,item 9,")
-  check({ "jvl", ">", "." }, "a,1.25,2,3/b,4.00,5.00,6/c,7,item 9,", 2)
-  check({ "gV", "<lt>" }, "a,1.3,2,3/b,4,5,6/c,7,item 9,")
-  check({ "jgV", "g=" }, "a,1.25,2,3/b,4.00,5,6/c,7.00,item 9,")
+  check({ "jvl", ">" }, "a,1.25,2,3/b,4.0,5.0,6/c,7,item 9,", 1, "cell")
+  check({ "jvl", "2>" }, "a,1.25,2,3/b,4.00,5.00,6/c,7,item 9,", 1, "cell")
+  check({ "jvl", ">", "." }, "a,1.25,2,3/b,4.00,5.00,6/c,7,item 9,", 2, "cell")
+  check({ "jvl", ">", ">", ">", "<lt>" }, "a,1.25,2,3/b,4.00,5.00,6/c,7,item 9,", 4, "cell")
+  check({ "V", ">", "g=", "g%", "g%", "." }, "a,125.000%,200.000%,300.000%/b,4,5,6/c,7,item 9,", 5, "row")
+  check({ "jvl", ">", "<Esc>", "k0l", "." }, "a,1.250,2.0,3/b,4.0,5.0,6/c,7,item 9,", 2)
+  check({ "jvl", "g%", "g0" }, "a,1.25,2,3/b,4,5,6/c,7,item 9,", 2, "cell")
+  check({ "gV", "<lt>" }, "a,1.3,2,3/b,4,5,6/c,7,item 9,", 1, "col_all")
+  check({ "jgV", "g=" }, "a,1.25,2,3/b,4.00,5,6/c,7.00,item 9,", 1, "col_all")
   check({ "g=j" }, "a,1.25,2,3/b,4.00,5,6/c,7,item 9,")
   check({ "g==" }, "a,1.25,2.00,3.00/b,4,5,6/c,7,item 9,")
   check({ ">$", "g=ip", "." }, "a,1.250,2.0,3.0/b,4.000,5.0,6.0/c,7.000,item 9,", 2)
@@ -1965,7 +1969,7 @@ test("gv selects the previous area again", function()
     -- After <Esc>, after an operator, and after bulk entry; the cursor end is kept
     keys("gg0l", "v", "j", "l", "<Esc>", "gg0", "gv")
     assert_eq(selection(), { "cell", 1, 2, 2, 3 })
-    keys("o", ">", "gv")
+    keys("o", "y", "gv")
     assert_eq(selection(), { "cell", 2, 3, 1, 2 })
     keys("c", "x", "<CR>", "gv", "A", "y", "<CR>")
     assert_eq(lua("return rows()"), { { "1", "xy", "xy" }, { "4", "xy", "xy" }, { "7", "8", "9" } })
