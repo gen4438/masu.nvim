@@ -329,3 +329,7 @@ uv run scripts/demo/record.py
 ```
 
 Rewrites `assets/demo.gif` by driving Neovim in tmux. The keys and timings are in `scenario()` in [`scripts/demo/record.py`](scripts/demo/record.py); use `--font` / `--font-bold` if you don't have Hack Nerd Font Mono.
+
+## License
+
+[MIT](LICENSE)
