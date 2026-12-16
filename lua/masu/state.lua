@@ -31,9 +31,13 @@ local M = {}
 ---@field modified boolean
 ---@field new { line: string, col: number }|nil Not in the source buffer yet: the cursor line and where to insert in it
 
--- In-memory TSV metadata cache keyed by source bufnr
----@type table<number, table<string, table>>
+-- Formulas and formats kept in memory for tables saved without a metadata comment, by source bufnr.
+-- An extmark follows each table when lines are added or removed above it; `line` is used when the
+-- mark is gone (:e clears them).
+---@type table<number, { id: number, line: number, meta: table<string, table> }[]>
 local tsv_cache = {}
+local ns = vim.api.nvim_create_namespace("masu_cache")
+local last_mark_id = 0
 local autocmd_registered = false
 
 local function ensure_wipeout_autocmd()
@@ -50,50 +54,58 @@ local function ensure_wipeout_autocmd()
   })
 end
 
---- Compute cache key for a TSV region in a buffer.
----@param start_line number
----@param is_full_buffer boolean
----@return string
-local function tsv_cache_key(start_line, is_full_buffer)
-  if is_full_buffer then
-    return "all"
-  end
-  return "line:" .. tostring(start_line)
+local function entry_line(bufnr, entry)
+  local pos = vim.api.nvim_buf_get_extmark_by_id(bufnr, ns, entry.id, {})
+  return pos[1] and pos[1] + 1 or entry.line
 end
 
---- Retrieve cached TSV metadata for a buffer & region.
+--- Retrieve the cached metadata of the table starting at a line.
 ---@param bufnr number
 ---@param start_line number
----@param is_full_buffer boolean
 ---@return table|nil
-function M.get_tsv_cache(bufnr, start_line, is_full_buffer)
-  local buf_entry = tsv_cache[bufnr]
-  if not buf_entry then
-    return nil
+function M.get_tsv_cache(bufnr, start_line)
+  for _, entry in ipairs(tsv_cache[bufnr] or {}) do
+    if entry_line(bufnr, entry) == start_line then
+      return entry.meta
+    end
   end
-  local key = tsv_cache_key(start_line, is_full_buffer)
-  return buf_entry[key] or (is_full_buffer and buf_entry["line:1"]) or nil
 end
 
---- Store TSV metadata in session memory and ensure BufWipeout cleanup.
+--- Forget the cached metadata of tables starting within a range of lines.
+---@param bufnr number
+---@param first number
+---@param last number
+function M.drop_tsv_cache(bufnr, first, last)
+  local kept = {}
+  for _, entry in ipairs(tsv_cache[bufnr] or {}) do
+    local line = entry_line(bufnr, entry)
+    if line >= first and line <= last then
+      vim.api.nvim_buf_del_extmark(bufnr, ns, entry.id)
+    else
+      kept[#kept + 1] = entry
+    end
+  end
+  tsv_cache[bufnr] = kept[1] and kept or nil
+end
+
+--- Keep metadata in memory for the table that is now at a line, until the buffer is wiped out.
 ---@param bufnr number
 ---@param start_line number
----@param is_full_buffer boolean
----@param meta table|nil
-function M.set_tsv_cache(bufnr, start_line, is_full_buffer, meta)
-  ensure_wipeout_autocmd()
-  local key = tsv_cache_key(start_line, is_full_buffer)
-  if not meta or next(meta) == nil then
-    if tsv_cache[bufnr] then
-      tsv_cache[bufnr][key] = nil
-      if next(tsv_cache[bufnr]) == nil then
-        tsv_cache[bufnr] = nil
-      end
-    end
+---@param meta table
+function M.set_tsv_cache(bufnr, start_line, meta)
+  if next(meta) == nil then
     return
   end
+  ensure_wipeout_autocmd()
+  last_mark_id = last_mark_id + 1
+  local text = vim.api.nvim_buf_get_lines(bufnr, start_line - 1, start_line, false)[1]
+  -- After the first character, so that a line inserted right above moves the mark
+  vim.api.nvim_buf_set_extmark(bufnr, ns, start_line - 1, math.min(1, #text), {
+    id = last_mark_id,
+    right_gravity = false,
+  })
   tsv_cache[bufnr] = tsv_cache[bufnr] or {}
-  tsv_cache[bufnr][key] = vim.deepcopy(meta)
+  table.insert(tsv_cache[bufnr], { id = last_mark_id, line = start_line, meta = vim.deepcopy(meta) })
 end
 
 --- Clear TSV cache for a specific buffer (or all buffers if bufnr is nil).
@@ -157,12 +169,7 @@ function M.from_detection(src_buf, src_win, detection, opts)
   local parsed = detection.parsed
   local is_full_buffer = opts.is_full_buffer == true
 
-  local metadata = nil
-  if detection.format == "markdown" then
-    metadata = parsed.metadata
-  else
-    metadata = M.get_tsv_cache(src_buf, detection.start_line, is_full_buffer)
-  end
+  local metadata = parsed.metadata or M.get_tsv_cache(src_buf, detection.start_line)
 
   local cells = {}
   local nrows = #parsed.rows

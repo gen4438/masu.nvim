@@ -23,8 +23,9 @@ Open a Markdown table, TSV, CSV, or space-delimited table in a temporary spreads
 - **Multibyte safe**: Uses `vim.fn.strdisplaywidth()` so Japanese / CJK full-width characters never break grid, Markdown, or aligned space-delimited tables.
 - **Non-destructive formatting & metadata**:
   - Separates raw precision from formatted display (`decimals`, `,`, `%`).
-  - Markdown tables persist formulas/formats in an HTML comment directly below the table (`<!-- masu: {...} -->`, omitted when unused).
-  - TSV, CSV, and space-delimited tables keep metadata in session memory (automatically freed on `BufWipeout`) and write pure data strings to the file (CSV automatically quotes values containing `,` or `"` such as `"1,234.50"`).
+  - Files get the displayed values only. Formulas and formats are kept in memory until the buffer is wiped out or Neovim exits.
+  - Markdown tables can optionally persist them in an HTML comment below the table (see [Keeping formulas in the file](#keeping-formulas-in-the-file)).
+  - TSV, CSV, and space-delimited tables always contain pure data strings (CSV automatically quotes values containing `,` or `"` such as `"1,234.50"`).
   - Detects manual buffer edits on reopen by comparing `rendered` values and discards stale cell metadata automatically.
 - **Sandboxed formula engine**:
   - A1 / range references (`A1`, `AA12`, `B2:D5`, case-insensitive), absolute references (`$B$2`, `B$2`, `$B2`), `+ - * / ^ ( )`, and `%` as percent like in Excel (`=B2*10%`, `=B2*(1+10%)`; it is never modulo).
@@ -75,10 +76,9 @@ The table in the file becomes:
 | Banana |    98.5 |  60 |  5,910.00 |
 | Coffee | 1480.75 |   7 | 10,365.25 |
 | Total  |         |     | 20,475.25 |
-<!-- masu: {"D2":{"formula":"=B2*C2","decimals":2,"comma":true,"rendered":"4,200.00"}, ...} -->
 ```
 
-The comment keeps the formulas and formats, and is invisible when the file is rendered. Run `:MasuOpen` on the table again to continue where you left off, or press `u` to take back the whole edit.
+Run `:MasuOpen` on the table again to continue where you left off, or press `u` to take back the whole edit. The formulas are only remembered until you quit Neovim; to keep them in the file, see [Keeping formulas in the file](#keeping-formulas-in-the-file).
 
 ### Moving things around
 
@@ -133,6 +133,7 @@ opts = {
   window = "split",
   close_on_save = false,
   output_format = nil,
+  metadata_comment = false,
   split = {
     position = "bottom",
     size = 0.5,
@@ -150,11 +151,34 @@ opts = {
 | `window` | `"split"`, `"float"` | Open in a split or a floating window |
 | `close_on_save` | `true`, `false` | Close spreadsheet mode after `:w` |
 | `output_format` | `nil`, `"markdown"`, `"tsv"`, `"csv"`, `"space"` | Format written back (`nil` keeps the input format) |
+| `metadata_comment` | `true`, `false` | Keep formulas and formats in an HTML comment below Markdown tables (see [below](#keeping-formulas-in-the-file)) |
 | `split.position` | `"bottom"`, `"top"`, `"left"`, `"right"` | Side of the screen used by the split |
 | `split.size` | number | Up to `1`: fraction of the screen (`0.5` = half). Above `1`: lines (`bottom` / `top`) or columns (`left` / `right`) |
 | `float.border` | `"rounded"`, `"single"`, `"double"`, `"solid"`, `"shadow"`, `"none"` | Border style (see `:help nvim_open_win()`) |
 | `float.max_width_ratio` | `0` - `1` | Maximum width as a fraction of the screen |
 | `float.max_height_ratio` | `0` - `1` | Maximum height as a fraction of the screen |
+
+### Keeping formulas in the file
+
+By default, only the displayed values are written to the file. Formulas, number formats and hidden digits (`1234.567` shown as `1,234.6`) are kept in memory: they are still there when you reopen the table, but are lost when you quit Neovim or wipe out the buffer.
+
+With `metadata_comment = true`, saving a Markdown table that uses any of them adds one line directly below it:
+
+```markdown
+| Item  | Price | Qty |   Amount |
+| :---- | ----: | --: | -------: |
+| Apple |   120 |  35 | 4,200.00 |
+<!-- masu: {"D2":{"formula":"=B2*C2","decimals":2,"comma":true,"rendered":"4,200.00"}} -->
+```
+
+- `:MasuOpen` restores the formulas and formats from it, also after a restart or on another computer.
+- It is invisible when the Markdown is rendered, but it is part of the file: it shows up in the source and in diffs, and anyone who gets the file can read the formulas and the unrounded values.
+- It grows with the number of cells that have a formula or format.
+- Keep it directly below the table. If you edit a cell by hand, the formula and format of that cell are dropped the next time you open the table.
+
+Existing comments are read with either setting. With `false`, **saving the table removes its comment**.
+
+This applies to Markdown only. Nothing is ever added to CSV, TSV and space-delimited files.
 
 ## Keymaps (inside spreadsheet mode)
 

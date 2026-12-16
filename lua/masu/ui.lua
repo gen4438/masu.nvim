@@ -1541,6 +1541,8 @@ function Session:save(target_format)
   local rendered_rows = state_mod.get_rendered_rows(st)
   local meta = state_mod.export_metadata(st)
 
+  local in_comment = out_fmt == "markdown" and self.config.metadata_comment
+
   local out_lines
   if out_fmt == "markdown" then
     local has_sep = true
@@ -1551,15 +1553,12 @@ function Session:save(target_format)
       alignments = st.alignments,
       has_separator = has_sep,
       indent = st.indent,
-      metadata = meta,
+      metadata = in_comment and meta or nil,
     })
     st.has_separator = has_sep
-    -- Inline HTML comment now holds metadata; clear any prior delimited memory cache
-    state_mod.set_tsv_cache(st.src_buf, st.start_line, st.is_full_buffer, nil)
   elseif out_fmt == "csv" then
     out_lines = parser.serialize_csv(rendered_rows)
     st.has_separator = false
-    state_mod.set_tsv_cache(st.src_buf, st.start_line, st.is_full_buffer, meta)
   elseif out_fmt == "space" then
     local aligned = true
     if st.format == "space" then
@@ -1571,15 +1570,17 @@ function Session:save(target_format)
     })
     st.has_separator = false
     st.space_aligned = aligned
-    state_mod.set_tsv_cache(st.src_buf, st.start_line, st.is_full_buffer, meta)
   else
     out_lines = parser.serialize_tsv(rendered_rows)
     st.has_separator = false
-    state_mod.set_tsv_cache(st.src_buf, st.start_line, st.is_full_buffer, meta)
   end
 
   local text = vim.list_extend(vim.list_extend(above, out_lines), below)
+  state_mod.drop_tsv_cache(st.src_buf, first, last)
   vim.api.nvim_buf_set_lines(st.src_buf, first - 1, last, false, text)
+  if not in_comment then
+    state_mod.set_tsv_cache(st.src_buf, st.start_line, meta)
+  end
   st.new = nil
   st.format = out_fmt
   st.output_format = out_fmt

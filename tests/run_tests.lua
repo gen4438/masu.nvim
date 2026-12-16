@@ -134,7 +134,7 @@ test("Markdown metadata comment write, reload, manual edit integrity check, and 
     "| Total | 0 |",
   })
 
-  masu.setup({ window = "float" })
+  masu.setup({ window = "float", metadata_comment = true })
   local sess = masu.open({ bufnr = buf, cursor_line = 2 })
   assert_true(sess ~= nil)
 
@@ -198,6 +198,55 @@ test("Markdown metadata comment write, reload, manual edit integrity check, and 
   local final_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
   assert_eq(#final_lines, 5, "metadata comment should be removed when no cell has metadata")
 
+  cleanup_buf(buf)
+end)
+
+test("Without metadata_comment, formulas stay in memory and follow the table", function()
+  masu.setup({ window = "float" })
+  local tbl = { "| A | B |", "| --- | --- |", "| 2 | 0 |" }
+  local buf = make_buf(tbl)
+  local function formula(line)
+    local s = masu.open({ bufnr = buf, cursor_line = line })
+    local f = s.state.cells[2][2].formula
+    s:close()
+    return f
+  end
+  local sess = masu.open({ bufnr = buf, cursor_line = 1 })
+  sess:jump(2, 2)
+  sess:set_active_cell_value("=A2*3")
+  sess:save()
+  sess:save()
+  sess:close()
+  local saved = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  assert_eq(#saved, 3, "no comment is written")
+  assert_true(saved[3]:find("6", 1, true) ~= nil, "the result is written")
+  assert_eq(formula(1), "=A2*3")
+
+  -- Another table with the same values takes its place: the formula stays with the first one
+  vim.api.nvim_buf_set_lines(buf, 0, 0, false, vim.list_extend(vim.deepcopy(saved), { "" }))
+  assert_eq(formula(1), nil)
+  assert_eq(formula(5), "=A2*3")
+  cleanup_buf(buf)
+  assert_eq(state_mod.inspect_tsv_cache(buf), nil)
+
+  -- An existing comment is read, and removed by saving
+  buf = make_buf({ tbl[1], tbl[2], "| 2 | 6 |", '<!-- masu: {"B2":{"formula":"=A2*3","rendered":"6"}} -->', "after" })
+  assert_eq(formula(1), "=A2*3")
+  sess = masu.open({ bufnr = buf, cursor_line = 1 })
+  sess:save()
+  sess:close()
+  assert_eq(vim.api.nvim_buf_get_lines(buf, 3, -1, false), { "after" })
+  assert_eq(formula(1), "=A2*3")
+  cleanup_buf(buf)
+
+  -- A whole CSV buffer converted to Markdown keeps its formulas, too
+  buf = make_buf({ "A,B", "2,0" })
+  sess = masu.open({ bufnr = buf, cursor_line = 1, output_format = "markdown" })
+  sess:jump(2, 2)
+  sess:set_active_cell_value("=A2*3")
+  sess:save()
+  sess:close()
+  assert_eq(formula(1), "=A2*3")
   cleanup_buf(buf)
 end)
 
@@ -515,6 +564,7 @@ test(":MasuOpen command registration and single-undo write-back with ZZ / :q", f
     "| Pen | 100 |",
   })
 
+  masu.setup({ window = "float", metadata_comment = true })
   vim.cmd("MasuOpen")
   local float_win = vim.api.nvim_get_current_win()
   assert_true(vim.bo[vim.api.nvim_win_get_buf(float_win)].filetype == "masu")
@@ -766,6 +816,7 @@ test("Format disambiguation (TSV vs CSV vs Space) and explicit :MasuOpen <format
 end)
 
 test("Output format conversion: CSV inside Markdown -> Markdown table (:MasuFormat, :MasuOpen to=markdown)", function()
+  masu.setup({ window = "float", metadata_comment = true })
   local buf = make_buf({
     "# 売上メモ",
     "",

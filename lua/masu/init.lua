@@ -17,6 +17,7 @@ local M = {}
 ---@field window? "split"|"float"
 ---@field close_on_save? boolean
 ---@field output_format? "markdown"|"tsv"|"csv"|"space"
+---@field metadata_comment? boolean
 ---@field float? masu.FloatConfig
 ---@field split? masu.SplitConfig
 
@@ -25,6 +26,7 @@ local default_config = {
   window = "split", -- "split" | "float"
   close_on_save = false,
   output_format = nil, -- nil keeps input format; or "markdown"|"tsv"|"csv"|"space"
+  metadata_comment = false, -- true: keep formulas and formats in an HTML comment below Markdown tables
   float = {
     border = "rounded",
     max_width_ratio = 0.9,
